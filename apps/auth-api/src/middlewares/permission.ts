@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response } from "express";
 import { authorizationService } from "../container.js";
 import getAuthToken from "../utils/token.js";
 import type { PermissionKey } from "@authcore/contracts";
-import type { OrganizationId } from "@authcore/database";
+import type { OrganizationId } from "../types/index.js";
 import { AppError } from "../errors/app-error.js";
 import { ERROR_CODES } from "../errors/error-codes.js";
 

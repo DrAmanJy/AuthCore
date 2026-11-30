@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import type { Device } from "@authcore/database";
+import type { Device } from "../types/index.js";
 
 export function attachDevice(req: Request, _res: Response, next: NextFunction): void {
   const device: Device = {

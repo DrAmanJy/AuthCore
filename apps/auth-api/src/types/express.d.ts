@@ -1,4 +1,4 @@
-import type { ApiKey, Device, User } from "@authcore/database";
+import type { ApiKey, Device, User } from "./index.js";
 
 import type { AccessTokenPayload } from "../modules/auth/auth.types.js";
 import type { OrgContext } from "../modules/organization/authorization/authorization.service.ts";
