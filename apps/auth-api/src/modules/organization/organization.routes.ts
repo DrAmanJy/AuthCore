@@ -29,7 +29,6 @@ organizationRouter.post(
 const scopedRouter = Router({ mergeParams: true });
 scopedRouter.use(resolveOrgContext);
 
-scopedRouter.get("/", organizationController.getOrganization);
 scopedRouter.patch(
   "/",
   requirePermission("org:update"),
