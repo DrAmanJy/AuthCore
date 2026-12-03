@@ -8,7 +8,7 @@ import {
 } from "../../../utils/response.utils.js";
 import getAuthToken from "../../../utils/token.js";
 import type { ApiKeyService } from "./api-key.service.js";
-import type { ApiKeyId, OrganizationId } from "@authcore/database";
+import type { ApiKeyId, OrganizationId } from "../../../types/index.js";
 
 export class ApiKeyController {
   constructor(private readonly apiKeyService: ApiKeyService) {

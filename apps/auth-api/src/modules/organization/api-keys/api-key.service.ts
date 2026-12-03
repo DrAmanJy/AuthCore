@@ -1,32 +1,42 @@
-import { asKeyHash } from "@authcore/database";
-import type {
-  ActorId,
-  ApiKey,
-  ApiKeyRepository,
-  ApiKeyId,
-  FindManyOptions,
-  OrganizationId,
-  PaginatedResult,
-} from "@authcore/database";
-
-import { hashString } from "../../../utils/hashString.js";
-import { ERROR_CODES } from "../../../errors/error-codes.js";
-import type { AuthorizationService } from "../authorization/authorization.service.js";
-import { AppError } from "../../../errors/app-error.js";
 import { randomBytes } from "node:crypto";
+import type { QueryFilter, Types } from "mongoose";
+
+import { mapDatabaseError } from "../../../db/database-error.utils.js";
+import { ApiKeyModel, type ApiKeyDoc } from "../../../db/models/api-key.model.js";
+import { toObjectId } from "../../../db/object-id.utils.js";
+import {
+  buildPaginatedResult,
+  clampPaginationLimit,
+} from "../../../db/pagination.utils.js";
+import { AppError } from "../../../errors/app-error.js";
+import { ERROR_CODES } from "../../../errors/error-codes.js";
+import {
+  asApiKeyId,
+  asKeyHash,
+  asOrganizationId,
+  asUserId,
+  type ActorId,
+  type ApiKey,
+  type ApiKeyId,
+  type FindManyOptions,
+  type KeyHash,
+  type OrganizationId,
+  type PaginatedResult,
+} from "../../../types/index.js";
+import { hashString } from "../../../utils/hashString.js";
+
+export type ApiKeyDocWithCreatedBy = ApiKeyDoc & {
+  _id: Types.ObjectId;
+  createdBy: { displayName: string };
+};
 
 export class ApiKeyService {
-  constructor(
-    private readonly apiKeyRepository: ApiKeyRepository,
-    private readonly authorizationService: AuthorizationService,
-  ) {}
-
   async getById(params: {
     organizationId: OrganizationId;
     apiKeyId: ApiKeyId;
     actorId?: ActorId;
   }): Promise<ApiKey> {
-    const apiKey = await this.apiKeyRepository.find({
+    const apiKey = await this.findApiKey({
       by: "id",
       apiKeyId: params.apiKeyId,
       organizationId: params.organizationId,
@@ -46,7 +56,7 @@ export class ApiKeyService {
   }): Promise<ApiKey> {
     const keyHash = asKeyHash(hashString(params.rawKey));
 
-    const apiKey = await this.apiKeyRepository.find({
+    const apiKey = await this.findApiKey({
       by: "keyHash",
       keyHash,
       organizationId: params.organizationId,
@@ -66,12 +76,32 @@ export class ApiKeyService {
     },
     options?: FindManyOptions,
   ): Promise<PaginatedResult<ApiKey>> {
-    return this.apiKeyRepository.findMany(
-      {
-        organizationId: params.organizationId,
-      },
-      options,
-    );
+    try {
+      const filter: QueryFilter<ApiKeyDoc> = {
+        organizationId: toObjectId(params.organizationId),
+        deletedAt: { $exists: false },
+      };
+
+      const limit = clampPaginationLimit(options);
+
+      if (options?.cursor) {
+        filter._id = { $gt: toObjectId(options.cursor) };
+      }
+
+      const records = await ApiKeyModel.find(filter)
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .lean<ApiKeyDocWithCreatedBy[]>()
+        .exec();
+
+      return buildPaginatedResult(records, limit, record => this.toApiKey(record));
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
   }
 
   async create(params: {
@@ -82,14 +112,31 @@ export class ApiKeyService {
     const key = randomBytes(64).toString("base64url");
     const keyHash = asKeyHash(hashString(key));
 
-    const apiKey = await this.apiKeyRepository.create({
-      keyHash,
-      name: params.name,
-      organizationId: params.organizationId,
-      actorId: params.actorId,
-    });
+    try {
+      const created = await ApiKeyModel.create({
+        organizationId: toObjectId(params.organizationId),
+        name: params.name,
+        keyHash,
+        createdBy: toObjectId(params.actorId),
+        status: "active",
+      });
 
-    return { apiKey, key };
+      const populated = await ApiKeyModel.findById(created._id)
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<ApiKeyDocWithCreatedBy>()
+        .exec();
+
+      if (!populated) {
+        throw new Error("API key was created but could not be retrieved");
+      }
+
+      return { apiKey: this.toApiKey(populated), key };
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
   }
 
   async revokeByKey(params: {
@@ -98,26 +145,42 @@ export class ApiKeyService {
     actorId?: ActorId;
   }): Promise<ApiKey> {
     const keyHash = asKeyHash(hashString(params.key));
-    const apiKey = await this.apiKeyRepository.find({
-      by: "keyHash",
-      keyHash,
-      organizationId: params.organizationId,
-    });
 
-    if (!apiKey) {
-      throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+    try {
+      const record = await ApiKeyModel.findOneAndUpdate(
+        {
+          keyHash,
+          organizationId: toObjectId(params.organizationId),
+          status: "active",
+          deletedAt: { $exists: false },
+        },
+        {
+          $set: {
+            status: "revoked",
+            revokedAt: new Date(),
+          },
+        },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<ApiKeyDocWithCreatedBy>()
+        .exec();
+
+      if (!record) {
+        throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      }
+
+      return this.toApiKey(record);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
     }
-
-    const revoked = await this.apiKeyRepository.revoke({
-      apiKeyId: apiKey.id,
-      organizationId: params.organizationId,
-    });
-
-    if (!revoked) {
-      throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
-    }
-
-    return revoked;
   }
 
   async revokeById(params: {
@@ -125,37 +188,78 @@ export class ApiKeyService {
     organizationId: OrganizationId;
     actorId?: ActorId;
   }): Promise<ApiKey> {
-    const apiKey = await this.apiKeyRepository.revoke({
-      apiKeyId: params.apiKeyId,
-      organizationId: params.organizationId,
-    });
+    try {
+      const record = await ApiKeyModel.findOneAndUpdate(
+        {
+          _id: toObjectId(params.apiKeyId),
+          organizationId: toObjectId(params.organizationId),
+          status: "active",
+          deletedAt: { $exists: false },
+        },
+        {
+          $set: {
+            status: "revoked",
+            revokedAt: new Date(),
+          },
+        },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<ApiKeyDocWithCreatedBy>()
+        .exec();
 
-    if (!apiKey) {
-      throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      if (!record) {
+        throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      }
+
+      return this.toApiKey(record);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
     }
-
-    return apiKey;
   }
 
   async markUsedById(params: {
     apiKeyId: ApiKeyId;
     organizationId: OrganizationId;
   }): Promise<ApiKey> {
-    const apiKey = await this.apiKeyRepository.update(
-      {
-        apiKeyId: params.apiKeyId,
-        organizationId: params.organizationId,
-      },
-      {
-        lastUsedAt: new Date(),
-      },
-    );
+    try {
+      const record = await ApiKeyModel.findOneAndUpdate(
+        {
+          _id: toObjectId(params.apiKeyId),
+          organizationId: toObjectId(params.organizationId),
+          deletedAt: { $exists: false },
+        },
+        {
+          $set: { lastUsedAt: new Date() },
+        },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<ApiKeyDocWithCreatedBy>()
+        .exec();
 
-    if (!apiKey) {
-      throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      if (!record) {
+        throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      }
+
+      return this.toApiKey(record);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
     }
-
-    return apiKey;
   }
 
   async markUsedByKey(params: {
@@ -163,31 +267,38 @@ export class ApiKeyService {
     organizationId: OrganizationId;
   }): Promise<ApiKey> {
     const keyHash = asKeyHash(hashString(params.key));
-    const existing = await this.apiKeyRepository.find({
-      by: "keyHash",
-      keyHash,
-      organizationId: params.organizationId,
-    });
 
-    if (!existing) {
-      throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+    try {
+      const record = await ApiKeyModel.findOneAndUpdate(
+        {
+          keyHash,
+          organizationId: toObjectId(params.organizationId),
+          deletedAt: { $exists: false },
+        },
+        {
+          $set: { lastUsedAt: new Date() },
+        },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<ApiKeyDocWithCreatedBy>()
+        .exec();
+
+      if (!record) {
+        throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      }
+
+      return this.toApiKey(record);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
     }
-
-    const apiKey = await this.apiKeyRepository.update(
-      {
-        apiKeyId: existing.id,
-        organizationId: params.organizationId,
-      },
-      {
-        lastUsedAt: new Date(),
-      },
-    );
-
-    if (!apiKey) {
-      throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
-    }
-
-    return apiKey;
   }
 
   async softDeleteById(params: {
@@ -195,16 +306,37 @@ export class ApiKeyService {
     apiKeyId: ApiKeyId;
     actorId?: ActorId;
   }): Promise<ApiKey> {
-    const apiKey = await this.apiKeyRepository.softDelete({
-      apiKeyId: params.apiKeyId,
-      organizationId: params.organizationId,
-    });
+    try {
+      const record = await ApiKeyModel.findOneAndUpdate(
+        {
+          _id: toObjectId(params.apiKeyId),
+          organizationId: toObjectId(params.organizationId),
+          deletedAt: { $exists: false },
+        },
+        {
+          $set: { deletedAt: new Date() },
+        },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<ApiKeyDocWithCreatedBy>()
+        .exec();
 
-    if (!apiKey) {
-      throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      if (!record) {
+        throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      }
+
+      return this.toApiKey(record);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
     }
-
-    return apiKey;
   }
 
   async softDeleteByKey(params: {
@@ -213,25 +345,89 @@ export class ApiKeyService {
     actorId?: ActorId;
   }): Promise<ApiKey> {
     const keyHash = asKeyHash(hashString(params.key));
-    const existing = await this.apiKeyRepository.find({
-      by: "keyHash",
-      keyHash,
-      organizationId: params.organizationId,
-    });
 
-    if (!existing) {
-      throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+    try {
+      const record = await ApiKeyModel.findOneAndUpdate(
+        {
+          keyHash,
+          organizationId: toObjectId(params.organizationId),
+          deletedAt: { $exists: false },
+        },
+        {
+          $set: { deletedAt: new Date() },
+        },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<ApiKeyDocWithCreatedBy>()
+        .exec();
+
+      if (!record) {
+        throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      }
+
+      return this.toApiKey(record);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
     }
+  }
 
-    const apiKey = await this.apiKeyRepository.softDelete({
-      apiKeyId: existing.id,
-      organizationId: params.organizationId,
-    });
+  private async findApiKey(
+    criteria:
+      | { by: "id"; apiKeyId: ApiKeyId; organizationId: OrganizationId }
+      | { by: "keyHash"; keyHash: KeyHash; organizationId?: OrganizationId },
+  ): Promise<ApiKey | null> {
+    try {
+      const filter: QueryFilter<ApiKeyDoc> = {
+        deletedAt: { $exists: false },
+      };
 
-    if (!apiKey) {
-      throw new AppError(ERROR_CODES.API_KEY_NOT_FOUND);
+      if (criteria.by === "id") {
+        filter._id = toObjectId(criteria.apiKeyId);
+        filter.organizationId = toObjectId(criteria.organizationId);
+      } else {
+        filter.keyHash = criteria.keyHash;
+        if (criteria.organizationId) {
+          filter.organizationId = toObjectId(criteria.organizationId);
+        }
+      }
+
+      const record = await ApiKeyModel.findOne(filter)
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<ApiKeyDocWithCreatedBy>()
+        .exec();
+
+      return record ? this.toApiKey(record) : null;
+    } catch (error) {
+      throw mapDatabaseError(error);
     }
+  }
 
-    return apiKey;
+  private toApiKey(record: ApiKeyDoc & { createdBy: { displayName: string } }): ApiKey {
+    return {
+      id: asApiKeyId(record._id.toString()),
+      organizationId: asOrganizationId(record.organizationId.toString()),
+      name: record.name,
+      status: record.status,
+      createdBy: {
+        id: asUserId(record.createdBy._id.toString()),
+        displayName: record.createdBy.displayName,
+      },
+      ...(record.lastUsedAt && { lastUsedAt: record.lastUsedAt }),
+      ...(record.deletedAt && { deletedAt: record.deletedAt }),
+      ...(record.revokedAt && { revokedAt: record.revokedAt }),
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
   }
 }
