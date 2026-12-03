@@ -4,16 +4,16 @@ import type { RoleService } from "./role.service.js";
 import type {
   CreateRoleData,
   OrganizationId,
+  PermissionId,
   RoleId,
   UpdateRoleData,
-} from "@authcore/database";
+} from "../../../types/index.js";
 import {
   getPaginationOptions,
   sendCreated,
   sendPaginated,
   sendSuccess,
 } from "../../../utils/response.utils.js";
-import type { PermissionId } from "@authcore/database/dist/repositories/permission/permission.types.js";
 
 export class RoleController {
   constructor(private readonly roleService: RoleService) {
