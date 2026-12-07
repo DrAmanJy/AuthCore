@@ -18,14 +18,11 @@ userRouter.get("/me", userController.getAuthenticatedUser);
 userRouter.patch(
   "/profile",
   validateBody(updateUserProfile),
-  userController.updateUserProfile,
+  userController.updateProfile,
 );
 
-userRouter.post("/deactivate", userController.deactivateUser);
+userRouter.post("/deactivate", userController.deactivate);
 userRouter.delete("/", userController.deleteUser);
-
-userRouter.get("/organizations", userController.getUserOrganizations);
-userRouter.post("/organizations/:organizationId/leave", userController.leaveOrganization);
 
 userRouter.get("/invitation", invitationController.getUserInvites);
 userRouter.post(
