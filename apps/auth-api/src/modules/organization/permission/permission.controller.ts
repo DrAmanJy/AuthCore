@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import type { PermissionService } from "./permission.service.js";
-import type { OrganizationId, PermissionId, RoleId } from "@authcore/database";
+import type { OrganizationId, PermissionId, RoleId } from "../../../types/index.js";
 import getAuthToken from "../../../utils/token.js";
 import {
   getPaginationOptions,
@@ -38,21 +38,14 @@ export class PermissionController {
     const orgId = this.resolveOrgId(req);
     const { roleId } = req.params as { roleId: RoleId };
     const options = getPaginationOptions(req.query);
-    const permissions = await this.permissionService.getRoles(
-      roleId,
-      orgId,
-      options,
-    );
+    const permissions = await this.permissionService.getRoles(roleId, orgId, options);
     sendPaginated(res, permissions, "Permissions successfully retrieved");
   }
 
   async getOrganizationPermissions(req: Request, res: Response) {
     const orgId = this.resolveOrgId(req);
     const options = getPaginationOptions(req.query);
-    const permissions = await this.permissionService.getOrganizations(
-      orgId,
-      options,
-    );
+    const permissions = await this.permissionService.getOrganizations(orgId, options);
     sendPaginated(res, permissions, "Permissions successfully retrieved");
   }
 

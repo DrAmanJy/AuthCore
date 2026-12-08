@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { ERROR_CODES } from "../errors/error-codes.js";
 
 import { config } from "@authcore/config";
-import { asOrganizationId, asSessionId, asUserId } from "@authcore/database";
+import { asOrganizationId, asSessionId, asUserId } from "../types/index.js";
 import type { AccessTokenPayload } from "../modules/auth/auth.types.js";
 import { authorizationService, sessionService } from "../container.js";
 import { AppError } from "../errors/app-error.js";

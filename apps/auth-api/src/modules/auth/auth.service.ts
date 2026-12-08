@@ -8,7 +8,7 @@ import type {
   SessionId,
   User,
   UserId,
-} from "@authcore/database";
+} from "../../types/index.js";
 import { logger } from "@authcore/logger";
 
 import type { ChangePassword } from "@authcore/contracts";
@@ -60,7 +60,7 @@ export class AuthService {
 
     const email = data.email.trim().toLowerCase();
 
-    const emailExists = await this.userService.isEmailExist(email);
+    const emailExists = await this.userService.emailExists(email);
 
     if (emailExists) {
       throw new AppError("USER_EMAIL_ALREADY_EXISTS");
@@ -86,7 +86,7 @@ export class AuthService {
   }
 
   async loginUser(data: LoginType): Promise<LoginResult> {
-    const user = await this.userService.getUserCredentials({
+    const user = await this.userService.getCredentials({
       type: "email",
       value: data.email,
     });
@@ -131,7 +131,7 @@ export class AuthService {
   }
 
   async logoutUser(data: LogoutType): Promise<User> {
-    const user = await this.userService.getUserById(data.userId);
+    const user = await this.userService.getById(data.userId);
 
     await this.sessionService.revokeAllUserSessions(
       data.userId,
@@ -172,7 +172,7 @@ export class AuthService {
   }
 
   async resendVerification(email: string): Promise<void> {
-    const user = await this.userService.getUserByEmail(email);
+    const user = await this.userService.getByEmail(email);
     if (user.status !== "pending") {
       throw new AppError(ERROR_CODES.USER_ALREADY_ACTIVE);
     }
@@ -197,7 +197,7 @@ export class AuthService {
   }
 
   async forgotPassword(email: string): Promise<void> {
-    const user = await this.userService.getUserCredentials({
+    const user = await this.userService.getCredentials({
       type: "email",
       value: email,
     });
@@ -245,7 +245,9 @@ export class AuthService {
   }
 
   async changePassword(userId: UserId, data: ChangePassword): Promise<User> {
-    const user = await this.userService.getUserCredentials({
+    if (data.currentPassword === data.newPassword)
+      throw new AppError("AUTH_NEW_PASSWORD_SAME_AS_CURRENT");
+    const user = await this.userService.getCredentials({
       type: "id",
       value: userId,
     });

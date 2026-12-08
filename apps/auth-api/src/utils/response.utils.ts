@@ -1,5 +1,5 @@
 import type { Response } from "express";
-import type { FindManyOptions, PaginatedResult } from "@authcore/database";
+import type { FindManyOptions, PaginatedResult } from "../types/index.js";
 
 export interface PaginationMeta {
   nextCursor: string | null;

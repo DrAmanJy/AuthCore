@@ -246,9 +246,6 @@ importers:
       '@authcore/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
-      '@authcore/database':
-        specifier: workspace:*
-        version: link:../../packages/database
       '@authcore/email':
         specifier: workspace:*
         version: link:../../packages/email
@@ -288,6 +285,12 @@ importers:
       jsonwebtoken:
         specifier: ^9.0.3
         version: 9.0.3
+      mongoose:
+        specifier: ^9.9.4
+        version: 9.9.4
+      ms:
+        specifier: ^2.1.3
+        version: 2.1.3
       zod:
         specifier: ^4.5.4
         version: 4.5.4
@@ -310,6 +313,9 @@ importers:
       '@types/jsonwebtoken':
         specifier: ^9.0.10
         version: 9.0.10
+      '@types/ms':
+        specifier: ^2.1.0
+        version: 2.1.0
       '@types/node':
         specifier: ^26.4.1
         version: 26.4.1
@@ -354,25 +360,6 @@ importers:
         specifier: ^4.5.4
         version: 4.5.4
     devDependencies:
-      '@types/node':
-        specifier: ^26.4.1
-        version: 26.4.1
-
-  packages/database:
-    dependencies:
-      '@authcore/config':
-        specifier: workspace:*
-        version: link:../config
-      mongoose:
-        specifier: ^9.9.4
-        version: 9.9.4
-      ms:
-        specifier: ^2.1.3
-        version: 2.1.3
-    devDependencies:
-      '@types/ms':
-        specifier: ^2.1.0
-        version: 2.1.0
       '@types/node':
         specifier: ^26.4.1
         version: 26.4.1
@@ -1074,6 +1061,7 @@ packages:
   argon2@0.45.1:
     resolution: {integrity: sha512-skm+/WCjkGqCQxF7FG1LuZXM5yvbFjgbfiCGsud2oLgaDhh6b6dbH0b1EkghbM+xx4Bj8Ape+KKgixoIlWZicQ==}
     engines: {node: '>=16.17.0'}
+    deprecated: This version has a bug in hash encoding and generates invalid hashes, please update to v0.45.2 or later
 
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}

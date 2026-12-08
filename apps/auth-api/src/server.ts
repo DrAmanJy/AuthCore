@@ -1,5 +1,5 @@
 import { config } from "@authcore/config";
-import { connectDatabase, disconnectDatabase } from "@authcore/database";
+import { connectDatabase, disconnectDatabase } from "./db/mongodb.client.js";
 
 import { app } from "./app/app.js";
 

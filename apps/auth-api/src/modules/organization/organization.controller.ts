@@ -1,12 +1,12 @@
 import type { Request, Response } from "express";
 
-import { asActorId } from "@authcore/database";
+import { asActorId } from "../../types/index.js";
 
 import type {
   CreateOrganizationData,
   OrganizationId,
   UpdateOrganizationData,
-} from "@authcore/database";
+} from "../../types/index.js";
 
 import type { OrganizationService } from "./organization.service.js";
 import type { AccessTokenPayload } from "../auth/auth.types.js";

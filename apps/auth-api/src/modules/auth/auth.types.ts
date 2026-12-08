@@ -1,4 +1,10 @@
-import type { Device, OrganizationId, SessionId, User, UserId } from "@authcore/database";
+import type {
+  Device,
+  OrganizationId,
+  SessionId,
+  User,
+  UserId,
+} from "../../types/index.js";
 
 export type RegisterType = {
   displayName: string;

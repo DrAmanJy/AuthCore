@@ -1,78 +1,37 @@
-import {
-  MongoRefreshTokenRepository,
-  MongoSessionRepository,
-  MongoUserRepository,
-  MongoVerificationTokenRepository,
-  MongoApiKeyRepository,
-  MongoInvitationRepository,
-  MongoMemberRepository,
-  MongoOrganizationRepository,
-  MongoRoleRepository,
-  MongoPermissionRepository,
-} from "@authcore/database";
-
-import { UserService } from "./modules/users/users.service.js";
-import { UserController } from "./modules/users/users.controller.js";
 import { AuthController } from "./modules/auth/auth.controller.js";
 import { AuthService } from "./modules/auth/auth.service.js";
-import { SessionService } from "./modules/auth/session.service.js";
 import { PasswordService } from "./modules/auth/password.service.js";
 import { RecoveryService } from "./modules/auth/recovery.service.js";
-import { AuthorizationService } from "./modules/organization/authorization/authorization.service.js";
-import { OrganizationService } from "./modules/organization/organization.service.js";
-import { ApiKeyService } from "./modules/organization/api-keys/api-key.service.js";
-import { MembersService } from "./modules/organization/members/member.service.js";
-import { RoleService } from "./modules/organization/roles/role.service.js";
-import { InvitationService } from "./modules/organization/invitations/invitation.service.js";
-import { OrganizationController } from "./modules/organization/organization.controller.js";
+import { SessionService } from "./modules/auth/session.service.js";
 import { ApiKeyController } from "./modules/organization/api-keys/api-key.controller.js";
+import { ApiKeyService } from "./modules/organization/api-keys/api-key.service.js";
+import { AuthorizationService } from "./modules/organization/authorization/authorization.service.js";
 import { InvitationController } from "./modules/organization/invitations/invitation.controller.js";
+import { InvitationService } from "./modules/organization/invitations/invitation.service.js";
 import { MemberController } from "./modules/organization/members/member.controller.js";
-import { RoleController } from "./modules/organization/roles/role.controller.js";
+import { MembersService } from "./modules/organization/members/member.service.js";
+import { OrganizationController } from "./modules/organization/organization.controller.js";
+import { OrganizationService } from "./modules/organization/organization.service.js";
 import { PermissionController } from "./modules/organization/permission/permission.controller.js";
 import { PermissionService } from "./modules/organization/permission/permission.service.js";
+import { RoleController } from "./modules/organization/roles/role.controller.js";
+import { RoleService } from "./modules/organization/roles/role.service.js";
+import { UserController } from "./modules/users/users.controller.js";
+import { UserService } from "./modules/users/users.service.js";
 
-const userRepository = new MongoUserRepository();
-const sessionRepository = new MongoSessionRepository();
-const refreshTokenRepository = new MongoRefreshTokenRepository();
-const verificationTokenRepository = new MongoVerificationTokenRepository();
-const organizationRepository = new MongoOrganizationRepository();
-const memberRepository = new MongoMemberRepository();
-const roleRepository = new MongoRoleRepository();
-const apiKeyRepository = new MongoApiKeyRepository();
-const invitationRepository = new MongoInvitationRepository();
-const permissionRepository = new MongoPermissionRepository();
-
-const sessionService = new SessionService(
-  sessionRepository,
-  refreshTokenRepository,
-  memberRepository,
-  roleRepository,
-);
+const sessionService = new SessionService();
 const passwordService = new PasswordService();
-const recoveryService = new RecoveryService(verificationTokenRepository);
-const authorizationService = new AuthorizationService(
-  organizationRepository,
-  apiKeyRepository,
-  memberRepository,
-  roleRepository,
-);
-const organizationService = new OrganizationService(
-  organizationRepository,
-  authorizationService,
-);
-const apiKeyService = new ApiKeyService(apiKeyRepository, authorizationService);
-const memberService = new MembersService(memberRepository, authorizationService);
-const roleService = new RoleService(
-  roleRepository,
-  memberRepository,
-);
-const permissionService = new PermissionService(permissionRepository);
+const recoveryService = new RecoveryService();
+const authorizationService = new AuthorizationService();
+const organizationService = new OrganizationService(authorizationService);
+const apiKeyService = new ApiKeyService();
+const memberService = new MembersService();
+const roleService = new RoleService();
+const permissionService = new PermissionService();
 
-const userService = new UserService(userRepository, sessionService, memberService);
+const userService = new UserService(sessionService);
 
 const invitationService = new InvitationService(
-  invitationRepository,
   userService,
   memberService,
   roleService,

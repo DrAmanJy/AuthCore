@@ -4,7 +4,7 @@ import type {
   OrganizationId,
   RoleId,
   UserId,
-} from "@authcore/database";
+} from "../../../types/index.js";
 import getAuthToken from "../../../utils/token.js";
 import type { MembersService } from "./member.service.js";
 import {

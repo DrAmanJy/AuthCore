@@ -10,6 +10,7 @@ export const ERROR_CODES = {
   AUTH_SESSION_NOT_FOUND: "AUTH_SESSION_NOT_FOUND",
   AUTH_REFRESH_TOKEN_REUSE_DETECTED: "AUTH_REFRESH_TOKEN_REUSE_DETECTED",
   AUTH_SESSION_ACCESS_DENIED: "AUTH_SESSION_ACCESS_DENIED",
+  AUTH_NEW_PASSWORD_SAME_AS_CURRENT: "AUTH_NEW_PASSWORD_SAME_AS_CURRENT",
   AUTH_ONBOARDING_CONTEXT_REQUIRED: "AUTH_ONBOARDING_CONTEXT_REQUIRED",
 
   // Authorization
@@ -34,6 +35,7 @@ export const ERROR_CODES = {
   USER_EMAIL_ALREADY_EXISTS: "USER_EMAIL_ALREADY_EXISTS",
   USER_EMAIL_NOT_VERIFIED: "USER_EMAIL_NOT_VERIFIED",
   USER_ACCOUNT_DEACTIVATED: "USER_ACCOUNT_DEACTIVATED",
+  USER_ACCOUNT_DELETED: "USER_ACCOUNT_DELETED",
   USER_ACCOUNT_INACTIVE: "USER_ACCOUNT_INACTIVE",
   USER_ACCOUNT_PENDING: "USER_ACCOUNT_PENDING",
   USER_ACCOUNT_SUSPENDED: "USER_ACCOUNT_SUSPENDED",
@@ -124,7 +126,7 @@ export const ERROR_DEFINITIONS: Record<
 
   AUTH_SESSION_REVOKED: {
     statusCode: 401,
-    message: "Your session has been terminated. Please sign in again.",
+    message: "Your session is terminated. Please sign in again.",
   },
 
   AUTH_INVALID_REFRESH_TOKEN: {
@@ -151,6 +153,10 @@ export const ERROR_DEFINITIONS: Record<
     statusCode: 400,
     message:
       "User belongs to multiple organizations. Please specify an organization to sign in.",
+  },
+  AUTH_NEW_PASSWORD_SAME_AS_CURRENT: {
+    message: "New password must be different from your current password.",
+    statusCode: 400,
   },
 
   // Authorization
@@ -237,6 +243,10 @@ export const ERROR_DEFINITIONS: Record<
     statusCode: 403,
     message: "Your account has been deactivated. Contact support for assistance.",
   },
+  USER_ACCOUNT_DELETED: {
+    statusCode: 403,
+    message: "Your account has been deleted. Contact support for assistance.",
+  },
 
   USER_ACCOUNT_INACTIVE: {
     statusCode: 403,
@@ -298,7 +308,7 @@ export const ERROR_DEFINITIONS: Record<
   // Organization Member
   ORGANIZATION_MEMBER_NOT_FOUND: {
     statusCode: 404,
-    message: "Organization member not found.",
+    message: "This user is not part of this organization",
   },
 
   ORGANIZATION_MEMBER_ALREADY_EXISTS: {

@@ -4,9 +4,8 @@ import type {
   InvitationId,
   OrganizationId,
   RoleId,
-  TargetType,
   UserId,
-} from "@authcore/database";
+} from "../../../types/index.js";
 import {
   getPaginationOptions,
   sendCreated,
@@ -17,6 +16,7 @@ import { ERROR_CODES } from "../../../errors/error-codes.js";
 import type { AccessTokenPayload } from "../../auth/auth.types.js";
 import { AppError } from "../../../errors/app-error.js";
 import getAuthToken from "../../../utils/token.js";
+import type { TargetType } from "../../../db/models/invitation.model.js";
 
 export class InvitationController {
   constructor(private readonly invitationService: InvitationService) {
@@ -66,8 +66,10 @@ export class InvitationController {
       throw new AppError(ERROR_CODES.VALIDATION_FAILED);
     }
     const options = getPaginationOptions(req.query);
-    const invitations =
-      await this.invitationService.getOrganizationInvites(organizationId, options);
+    const invitations = await this.invitationService.getOrganizationInvites(
+      organizationId,
+      options,
+    );
 
     sendPaginated(res, invitations, "Invitation successfully retrieved");
   }

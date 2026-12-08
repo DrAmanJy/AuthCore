@@ -1,25 +1,45 @@
-import type {
-  ActorId,
-  CreateOrganizationData,
-  FindManyOptions,
-  Organization,
-  OrganizationId,
-  OrganizationRepository,
-  PaginatedResult,
-  UpdateOrganizationData,
-} from "@authcore/database";
+import type { QueryFilter, Types } from "mongoose";
+
 import { logger } from "@authcore/logger";
-import type { AuthorizationService } from "./authorization/authorization.service.js";
-import { ERROR_CODES } from "../../errors/error-codes.js";
+
+import { mapDatabaseError } from "../../db/database-error.utils.js";
+import MemberModel from "../../db/models/member.model.js";
+import type { OrganizationStatus } from "../../db/models/organization.model.js";
+import OrganizationModel, {
+  type OrganizationDoc,
+} from "../../db/models/organization.model.js";
+import { RoleModel } from "../../db/models/role.model.js";
+import { toObjectId } from "../../db/object-id.utils.js";
+import { buildPaginatedResult, clampPaginationLimit } from "../../db/pagination.utils.js";
 import { AppError } from "../../errors/app-error.js";
+import { ERROR_CODES } from "../../errors/error-codes.js";
+import {
+  asOrganizationId,
+  asUserId,
+  type ActorId,
+  type CreateOrganizationData,
+  type FindManyOptions,
+  type Organization,
+  type OrganizationId,
+  type PaginatedResult,
+  type UpdateOrganizationData,
+} from "../../types/index.js";
+import type { AuthorizationService } from "./authorization/authorization.service.js";
+
+export type OrganizationDocWithCreateBy = Omit<OrganizationDoc, "createdBy"> & {
+  createdBy: {
+    _id: Types.ObjectId;
+    displayName: string;
+  };
+};
 
 export class OrganizationService {
-  constructor(
-    private readonly organizationRepository: OrganizationRepository,
-    private readonly authorizationService: AuthorizationService,
-  ) {}
+  constructor(private readonly authorizationService: AuthorizationService) {}
 
-  async getById(organizationId: OrganizationId, _actorId?: ActorId): Promise<Organization> {
+  async getById(
+    organizationId: OrganizationId,
+    _actorId?: ActorId,
+  ): Promise<Organization> {
     return this.authorizationService.getValidOrganization({
       by: "id",
       organizationId,
@@ -37,7 +57,7 @@ export class OrganizationService {
     actorId: ActorId,
     options?: FindManyOptions,
   ): Promise<PaginatedResult<Organization>> {
-    return this.organizationRepository.findMany(
+    return this.findMany(
       {
         by: "actor",
         actorId,
@@ -49,7 +69,7 @@ export class OrganizationService {
 
   // no Security checks use securely
   async getAll(options?: FindManyOptions): Promise<PaginatedResult<Organization>> {
-    return this.organizationRepository.findMany(
+    return this.findMany(
       {
         by: "status",
         status: "active",
@@ -62,10 +82,46 @@ export class OrganizationService {
     actorId: ActorId,
     data: Omit<CreateOrganizationData, "actorId">,
   ): Promise<Organization> {
-    const organization = await this.organizationRepository.create({
-      ...data,
-      actorId,
-    });
+    let organization: Organization;
+    try {
+      const createdOrg = await OrganizationModel.create({
+        name: data.name,
+        slug: data.slug,
+        frontendUrl: data.frontendUrl,
+        createdBy: toObjectId(actorId),
+      });
+
+      const role = await RoleModel.create({
+        organizationId: createdOrg._id,
+        name: data.name,
+        createdBy: toObjectId(actorId),
+      });
+
+      await MemberModel.create({
+        organizationId: createdOrg._id,
+        userId: toObjectId(actorId),
+        roleId: role._id,
+        invitedBy: toObjectId(actorId),
+        status: "active",
+        isOwner: true,
+      });
+
+      const populatedOrganization = await OrganizationModel.findById(createdOrg._id)
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<OrganizationDocWithCreateBy>()
+        .exec();
+
+      if (!populatedOrganization) {
+        throw new Error("Organization was created but could not be retrieved.");
+      }
+
+      organization = this.toOrganization(populatedOrganization);
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
 
     logger.info(
       { event: "organization.create.success", actorId, orgId: organization.id },
@@ -79,10 +135,7 @@ export class OrganizationService {
     actorId: ActorId,
     data: Pick<UpdateOrganizationData, "name" | "frontendUrl">,
   ): Promise<Organization> {
-    const updatedOrganization = await this.organizationRepository.update(
-      { by: "id", organizationId: organization.id },
-      data,
-    );
+    const updatedOrganization = await this.updateById(organization.id, data);
 
     if (!updatedOrganization) {
       throw new AppError(ERROR_CODES.INTERNAL_SERVER_ERROR);
@@ -110,10 +163,7 @@ export class OrganizationService {
       organizationId,
     });
 
-    const updatedOrganization = await this.organizationRepository.update(
-      { by: "id", organizationId },
-      { slug },
-    );
+    const updatedOrganization = await this.updateById(organizationId, { slug });
 
     if (!updatedOrganization) {
       throw new AppError(ERROR_CODES.INTERNAL_SERVER_ERROR);
@@ -135,10 +185,34 @@ export class OrganizationService {
     organizationId: OrganizationId,
     actorId: ActorId,
   ): Promise<Organization> {
-    const organizationDeleted = await this.organizationRepository.softDelete({
-      by: "id",
-      organizationId,
-    });
+    let organizationDeleted: Organization | null;
+    try {
+      const record = await OrganizationModel.findOneAndUpdate(
+        {
+          _id: toObjectId(organizationId),
+          deletedAt: { $exists: false },
+        },
+        {
+          $set: {
+            deletedAt: new Date(),
+          },
+        },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<OrganizationDocWithCreateBy>()
+        .exec();
+
+      organizationDeleted = record ? this.toOrganization(record) : null;
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
 
     if (!organizationDeleted) {
       throw new AppError(ERROR_CODES.ORGANIZATION_NOT_FOUND);
@@ -149,5 +223,86 @@ export class OrganizationService {
     );
 
     return organizationDeleted;
+  }
+
+  private async findMany(
+    criteria:
+      | { by: "actor"; actorId: ActorId; status: OrganizationStatus }
+      | { by: "status"; status: OrganizationStatus }
+      | { by: "all" },
+    options?: FindManyOptions,
+  ): Promise<PaginatedResult<Organization>> {
+    try {
+      const filter: QueryFilter<OrganizationDoc> = {
+        deletedAt: { $exists: false },
+        ...(criteria.by === "actor" && { createdBy: toObjectId(criteria.actorId) }),
+        ...(criteria.by !== "all" && { status: criteria.status }),
+      };
+
+      const limit = clampPaginationLimit(options);
+
+      if (options?.cursor) {
+        filter._id = { $gt: toObjectId(options.cursor) };
+      }
+
+      const records = await OrganizationModel.find(filter)
+        .populate({ path: "createdBy", select: "displayName _id" })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .lean<OrganizationDocWithCreateBy[]>()
+        .exec();
+
+      return buildPaginatedResult(records, limit, record => this.toOrganization(record));
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
+  }
+
+  private async updateById(
+    organizationId: OrganizationId,
+    data: UpdateOrganizationData,
+  ): Promise<Organization | null> {
+    try {
+      const record = await OrganizationModel.findOneAndUpdate(
+        {
+          _id: toObjectId(organizationId),
+          deletedAt: { $exists: false },
+        },
+        { $set: data },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .populate({
+          path: "createdBy",
+          select: "_id displayName",
+        })
+        .lean<OrganizationDocWithCreateBy>()
+        .exec();
+
+      return record ? this.toOrganization(record) : null;
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
+  }
+
+  private toOrganization(record: OrganizationDocWithCreateBy): Organization {
+    return {
+      id: asOrganizationId(record._id.toString()),
+      name: record.name,
+      slug: record.slug,
+      status: record.status,
+      frontendUrl: record.frontendUrl,
+      ...(record.deletedAt && {
+        deletedAt: record.deletedAt,
+      }),
+      createdBy: {
+        id: asUserId(record.createdBy._id.toString()),
+        displayName: record.createdBy.displayName,
+      },
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
   }
 }
