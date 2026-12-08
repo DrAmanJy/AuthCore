@@ -1,10 +1,10 @@
 import type { Request, Response } from "express";
 
 import { config } from "@authcore/config";
-import type { Device, SessionId } from "@authcore/database";
-import { asRefreshToken, getDurationMs } from "@authcore/database";
+import type { Device, SessionId } from "../../types/index.js";
+import { asRefreshToken } from "../../types/index.js";
+import { getDurationMs } from "../../utils/time.utils.js";
 import type {
-  Register,
   ForgotPassword,
   ResetPassword,
   ChangePassword,
@@ -20,7 +20,7 @@ import {
   sendSuccess,
 } from "../../utils/response.utils.js";
 import getAuthToken from "../../utils/token.js";
-import type { LoginType } from "./auth.types.js";
+import type { LoginType, RegisterType } from "./auth.types.js";
 import { AppError } from "../../errors/app-error.js";
 
 const REFRESH_TOKEN_COOKIE =
@@ -46,13 +46,15 @@ export class AuthController {
     this.revokeAllSessions = this.revokeAllSessions.bind(this);
   }
 
-  async register(req: Request<unknown, unknown, Register>, res: Response) {
-    const { displayName, email, password } = req.body;
+  async register(req: Request<unknown, unknown, RegisterType>, res: Response) {
+    const { displayName, email, password, organization, InvitationToken } = req.body;
 
     const user = await this.authService.registerUser({
       displayName,
       email,
       password,
+      organization,
+      InvitationToken,
     });
 
     sendCreated(res, user, "User successfully registered");
