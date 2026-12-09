@@ -87,11 +87,37 @@ export const SessionSchema = new Schema(
   },
 );
 
-SessionSchema.index({
-  userId: 1,
-  organizationId: 1,
-  revokedAt: 1,
-});
+SessionSchema.index(
+  {
+    userId: 1,
+    organizationId: 1,
+    expiresAt: 1,
+    _id: 1,
+  },
+  {
+    partialFilterExpression: { revokedAt: { $exists: false } },
+  },
+);
+
+SessionSchema.index(
+  {
+    userId: 1,
+    expiresAt: 1,
+    _id: 1,
+  },
+  {
+    partialFilterExpression: { revokedAt: { $exists: false } },
+  },
+);
+
+SessionSchema.index(
+  {
+    organizationId: 1,
+  },
+  {
+    partialFilterExpression: { revokedAt: { $exists: false } },
+  },
+);
 
 export type SessionDoc = Require_id<InferSchemaType<typeof SessionSchema>>;
 export type SessionDocument = HydratedDocument<SessionDoc>;
