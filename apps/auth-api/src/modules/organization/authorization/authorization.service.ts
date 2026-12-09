@@ -1,9 +1,10 @@
 import type { QueryFilter, Types } from "mongoose";
 
-import type { PermissionKey } from "@authcore/contracts";
+import { SYSTEM_PERMISSIONS, type PermissionKey } from "@authcore/contracts";
 
 import { mapDatabaseError } from "../../../db/database-error.utils.js";
 import { ApiKeyModel } from "../../../db/models/api-key.model.js";
+import type { MemberStatus } from "../../../db/models/member.model.js";
 import MemberModel from "../../../db/models/member.model.js";
 
 import type { IPermission } from "../../../db/models/permission.model.js";
@@ -11,6 +12,7 @@ import { RoleModel, type IRole } from "../../../db/models/role.model.js";
 import { toObjectId } from "../../../db/object-id.utils.js";
 import { AppError } from "../../../errors/app-error.js";
 import { ERROR_CODES } from "../../../errors/error-codes.js";
+import type { MemberId } from "../../../types/index.js";
 import {
   asApiKeyId,
   asKeyHash,
@@ -49,6 +51,17 @@ type MongoRoleRecord = Omit<IRole, "createdBy" | "permissionIds"> & {
     displayName: string;
   };
   permissionIds: Pick<IPermission, "_id" | "key">[];
+};
+
+type MemberAuthorizationRecord = {
+  _id: Types.ObjectId;
+  userId: Types.ObjectId;
+  organizationId: Types.ObjectId;
+  status: MemberStatus;
+  isOwner: boolean;
+  role: Array<{
+    permissions: string[];
+  }>;
 };
 
 export class AuthorizationService {
@@ -165,6 +178,95 @@ export class AuthorizationService {
 
     return apiKey;
   }
+
+  async getMemberAuthorization(params: {
+    memberId: MemberId;
+    userId: UserId;
+    organizationId: OrganizationId;
+  }): Promise<{ permissions: string[]; isOwner: boolean }> {
+    let member: MemberAuthorizationRecord | null;
+
+    try {
+      const [record] = await MemberModel.aggregate<MemberAuthorizationRecord>([
+        {
+          $match: {
+            _id: toObjectId(params.memberId),
+            userId: toObjectId(params.userId),
+            organizationId: toObjectId(params.organizationId),
+            deletedAt: { $exists: false },
+          },
+        },
+        {
+          $lookup: {
+            from: "roles",
+            let: {
+              roleId: "$roleId",
+              organizationId: "$organizationId",
+            },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $and: [
+                      { $eq: ["$_id", "$$roleId"] },
+                      { $eq: ["$organizationId", "$$organizationId"] },
+                    ],
+                  },
+                  deletedAt: { $exists: false },
+                },
+              },
+              {
+                $lookup: {
+                  from: "permissions",
+                  localField: "permissionIds",
+                  foreignField: "_id",
+                  as: "permissionRecords",
+                },
+              },
+              {
+                $project: {
+                  _id: 0,
+                  permissions: "$permissionRecords.key",
+                },
+              },
+            ],
+            as: "role",
+          },
+        },
+      ]).exec();
+
+      member = record ?? null;
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
+
+    if (!member) {
+      throw new AppError("ORGANIZATION_MEMBER_NOT_FOUND");
+    }
+
+    if (member.status !== "active") {
+      throw new AppError("ORGANIZATION_MEMBER_NOT_ACTIVE");
+    }
+
+    if (member.isOwner) {
+      return {
+        permissions: Object.values(SYSTEM_PERMISSIONS),
+        isOwner: true,
+      };
+    }
+
+    const role = member.role[0];
+
+    if (!role) {
+      throw new AppError("ROLE_NOT_FOUND");
+    }
+
+    return {
+      permissions: role.permissions,
+      isOwner: false,
+    };
+  }
+
 
   private async findMemberByUser(
     organizationId: OrganizationId,
