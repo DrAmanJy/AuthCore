@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 
-import { asUserId } from "../../types/index.js";
+import type { UserId } from "../../types/index.js";
 
 import type { UpdateProfile } from "@authcore/contracts";
 
@@ -20,55 +20,39 @@ type UserRequest<TBody = unknown> = Request<UserParams, unknown, TBody>;
 
 export class UserController {
   constructor(private readonly userService: UserService) {
-    this.getUserById = this.getUserById.bind(this);
-    this.getAuthenticatedUser = this.getAuthenticatedUser.bind(this);
+    this.getById = this.getById.bind(this);
+    this.getMe = this.getMe.bind(this);
     this.updateProfile = this.updateProfile.bind(this);
-    this.deleteUser = this.deleteUser.bind(this);
-    this.getAllUsers = this.getAllUsers.bind(this);
-    this.deactivate = this.deactivate.bind(this);
+    this.listUsers = this.listUsers.bind(this);
   }
 
-  async getUserById(req: UserRequest, res: Response) {
-    const user = await this.userService.getById(asUserId(req.params.userId));
+  // for admin routes
+  async getById(req: Request<{ userId: UserId }>, res: Response) {
+    const { userId } = req.params;
+    const user = await this.userService.getById(userId);
 
     sendSuccess(res, user, "User successfully retrieved");
   }
 
-  async getAuthenticatedUser(req: Request, res: Response) {
+  async getMe(req: Request, res: Response) {
     const { sub } = getAuthToken(req);
 
     const user = await this.userService.getById(sub);
-    this.userService.validateAccountStatus(user);
 
     sendSuccess(res, user, "Authenticated user successfully retrieved");
   }
 
   async updateProfile(req: UserRequest<UpdateProfile>, res: Response) {
     const { sub } = getAuthToken(req);
-
-    const user = await this.userService.updateProfile(sub, {
-      displayName: req.body.displayName,
-    });
+    const { displayName } = req.body;
+    const user = await this.userService.updateProfile(sub, displayName);
     sendSuccess(res, user, "User profile successfully updated");
   }
 
-  async deleteUser(req: UserRequest, res: Response) {
-    const { sub } = getAuthToken(req);
-
-    const user = await this.userService.softDelete(sub);
-
-    sendSuccess(res, user, "User successfully deleted");
-  }
-
-  async getAllUsers(req: Request, res: Response) {
+  // for admin routes
+  async listUsers(req: Request, res: Response) {
     const options = getPaginationOptions(req.query);
-    const users = await this.userService.getAll(options);
+    const users = await this.userService.list(options);
     sendPaginated(res, users, "Users successfully retrieved");
-  }
-
-  async deactivate(req: UserRequest, res: Response) {
-    const { sub } = getAuthToken(req);
-    const user = await this.userService.deactivateUser(sub);
-    sendSuccess(res, user, "User successfully deactivated");
   }
 }
