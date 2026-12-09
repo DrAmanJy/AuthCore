@@ -58,6 +58,26 @@ export class RoleService {
     return role;
   }
 
+  async getById(roleId: RoleId): Promise<Role> {
+    const role = await RoleModel.findOne({ _id: roleId, deletedAt: { $exists: false } })
+      .populate({
+        path: "createdBy",
+        select: "_id displayName",
+      })
+      .populate({
+        path: "permissionIds",
+        select: "key",
+      })
+      .lean<MongoRoleRecord>()
+      .exec();
+
+    if (!role) {
+      throw new AppError(ERROR_CODES.ROLE_NOT_FOUND);
+    }
+
+    return this.toRole(role);
+  }
+
   async getByName(params: {
     organizationId: OrganizationId;
     name: string;
