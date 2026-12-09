@@ -267,6 +267,26 @@ export class AuthorizationService {
     };
   }
 
+  async isMembershipActive(params: {
+    memberId: MemberId;
+    userId: UserId;
+    organizationId: OrganizationId;
+  }): Promise<boolean> {
+    try {
+      const exists = await MemberModel.exists({
+        _id: toObjectId(params.memberId),
+        userId: toObjectId(params.userId),
+        organizationId: toObjectId(params.organizationId),
+        deletedAt: { $exists: false },
+        status: "active",
+      }).exec();
+
+      return Boolean(exists);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
 
   private async findMemberByUser(
     organizationId: OrganizationId,
