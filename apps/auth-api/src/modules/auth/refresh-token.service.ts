@@ -243,6 +243,61 @@ export class RefreshTokenService {
     }
   }
 
+  async listBySession(
+    sessionId: SessionId,
+    options?: ListRefreshTokensOptions,
+  ): Promise<PaginatedResult<SessionRefreshTokenSummary>> {
+    try {
+      const limit = clampPaginationLimit(
+        options?.limit !== undefined ? { limit: options.limit } : undefined,
+        20,
+      );
+      const sortDirection = options?.sortOrder === "asc" ? 1 : -1;
+
+      const filter: Record<string, unknown> = {
+        sessionId: toObjectId(sessionId),
+      };
+
+      if (options?.activeOnly) {
+        filter.revokedAt = null;
+        filter.usedAt = null;
+        filter.expiresAt = { $gt: new Date() };
+      }
+
+      if (options?.cursor) {
+        filter._id =
+          sortDirection === -1
+            ? { $lt: toObjectId(options.cursor) }
+            : { $gt: toObjectId(options.cursor) };
+      }
+
+      const records = await RefreshTokenModel.find(filter)
+        .select("-tokenHash")
+        .sort({ _id: sortDirection })
+        .limit(limit + 1)
+        .lean<Omit<MongoRefreshTokenRecord, "tokenHash">[]>()
+        .exec();
+
+      return buildPaginatedResult(records, limit, record => ({
+        id: asRefreshTokenId(record._id.toString()),
+        sessionId: asSessionId(record.sessionId.toString()),
+        tokenFamilyId: asTokenFamilyId(record.tokenFamilyId),
+        ...(record.parentTokenId && {
+          parentTokenId: asRefreshTokenId(record.parentTokenId.toString()),
+        }),
+        ...(record.usedAt && { usedAt: record.usedAt }),
+        ...(record.revokedAt && { revokedAt: record.revokedAt }),
+        expiresAt: record.expiresAt,
+        reuseDetected: record.reuseDetected,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      }));
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
   private generateToken(): {
     refreshToken: RefreshToken;
     refreshTokenHash: RefreshTokenHash;
