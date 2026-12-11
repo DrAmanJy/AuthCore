@@ -231,6 +231,301 @@ export class SessionService {
     }
   }
 
+  async touchAndValidateForRefresh(
+    sessionId: SessionId,
+    now = new Date(),
+  ): Promise<Session> {
+    let activeRecord: SessionDoc | null;
+    try {
+      activeRecord = await SessionModel.findOneAndUpdate(
+        {
+          _id: toObjectId(sessionId),
+          revokedAt: { $exists: false },
+          expiresAt: { $gt: now },
+        },
+        {
+          $set: { lastUsedAt: now },
+        },
+        {
+          returnDocument: "after",
+        },
+      )
+        .lean<SessionDoc>()
+        .exec();
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
+
+    if (activeRecord) {
+      return this.toSession(activeRecord);
+    }
+
+    const existing = await this.findById(sessionId);
+    if (!existing) {
+      throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+    }
+
+    if (existing.revokedAt) {
+      throw new AppError(ERROR_CODES.AUTH_SESSION_REVOKED);
+    }
+
+    throw new AppError(ERROR_CODES.AUTH_SESSION_EXPIRED);
+  }
+
+  async updateDevice(
+    sessionId: SessionId,
+    userId: UserId,
+    device: Device,
+  ): Promise<Session> {
+    try {
+      const now = new Date();
+      const session = await SessionModel.findOneAndUpdate(
+        {
+          _id: toObjectId(sessionId),
+          userId: toObjectId(userId),
+          revokedAt: { $exists: false },
+          expiresAt: { $gt: now },
+        },
+        { $set: { device, lastUsedAt: now } },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .lean<SessionDoc>()
+        .exec();
+
+      if (!session) {
+        throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+      }
+
+      return this.toSession(session);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async extend(
+    sessionId: SessionId,
+    userId: UserId,
+    data: ExtendSessionInput,
+  ): Promise<Session> {
+    const now = new Date();
+    const maxExpiresAt = new Date(
+      now.getTime() + getDurationMs(config.auth.sessionExpiry),
+    );
+
+    if (data.expiresAt <= now || data.expiresAt > maxExpiresAt) {
+      throw new AppError(ERROR_CODES.VALIDATION_FAILED);
+    }
+
+    try {
+      const session = await SessionModel.findOneAndUpdate(
+        {
+          _id: toObjectId(sessionId),
+          userId: toObjectId(userId),
+          revokedAt: { $exists: false },
+          expiresAt: { $gt: now },
+        },
+        { $set: { expiresAt: data.expiresAt } },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .lean<SessionDoc>()
+        .exec();
+
+      if (!session) {
+        throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+      }
+
+      return this.toSession(session);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async revoke(sessionId: SessionId, userId: UserId, reason?: string): Promise<Session> {
+    try {
+      const now = new Date();
+      const session = await SessionModel.findOneAndUpdate(
+        {
+          _id: toObjectId(sessionId),
+          userId: toObjectId(userId),
+          revokedAt: { $exists: false },
+        },
+        { $set: this.buildRevokeUpdate(reason, now) },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .lean<SessionDoc>()
+        .exec();
+
+      if (!session) {
+        throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+      }
+
+      return this.toSession(session);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async revokeSystem(
+    sessionId: SessionId,
+    reason?: string,
+    now = new Date(),
+  ): Promise<boolean> {
+    try {
+      const result = await SessionModel.updateOne(
+        {
+          _id: toObjectId(sessionId),
+          revokedAt: { $exists: false },
+        },
+        {
+          $set: this.buildRevokeUpdate(reason, now),
+        },
+      ).exec();
+
+      return result.modifiedCount > 0;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async revokeAllForUser(
+    userId: UserId,
+    organizationId?: OrganizationId,
+    reason?: string,
+  ): Promise<RevokedSessionsResult> {
+    try {
+      const filter: QueryFilter<SessionDoc> = {
+        userId: toObjectId(userId),
+        revokedAt: { $exists: false },
+      };
+
+      if (organizationId) {
+        filter.organizationId = toObjectId(organizationId);
+      }
+
+      return await this.revokeMatchingSessions(filter, reason);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async revokeOthersForUser(
+    sessionId: SessionId,
+    userId: UserId,
+    organizationId: OrganizationId,
+    reason?: string,
+  ): Promise<RevokedSessionsResult> {
+    try {
+      const now = new Date();
+      const currentSessionExists = await SessionModel.exists({
+        _id: toObjectId(sessionId),
+        userId: toObjectId(userId),
+        organizationId: toObjectId(organizationId),
+        revokedAt: { $exists: false },
+        expiresAt: { $gt: now },
+      }).exec();
+
+      if (!currentSessionExists) {
+        throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+      }
+
+      return await this.revokeMatchingSessions(
+        {
+          userId: toObjectId(userId),
+          organizationId: toObjectId(organizationId),
+          _id: { $ne: toObjectId(sessionId) },
+          revokedAt: { $exists: false },
+        },
+        reason,
+        now,
+      );
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async revokeForOrganization(
+    organizationId: OrganizationId,
+    reason?: string,
+  ): Promise<RevokedSessionsResult> {
+    try {
+      return await this.revokeMatchingSessions(
+        {
+          organizationId: toObjectId(organizationId),
+          revokedAt: { $exists: false },
+        },
+        reason,
+      );
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async deleteSystem(sessionId: SessionId): Promise<void> {
+    try {
+      await SessionModel.deleteOne({ _id: toObjectId(sessionId) }).exec();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  private async revokeMatchingSessions(
+    filter: QueryFilter<SessionDoc>,
+    reason?: string,
+    now = new Date(),
+  ): Promise<RevokedSessionsResult> {
+    const matchingSessions = await SessionModel.find(filter)
+      .select("_id")
+      .lean<SessionIdProjection[]>()
+      .exec();
+
+    if (matchingSessions.length === 0) {
+      return {
+        count: 0,
+        sessionIds: [],
+      };
+    }
+
+    const objectIds = matchingSessions.map(session => session._id);
+    const result = await SessionModel.updateMany(
+      {
+        _id: { $in: objectIds },
+        revokedAt: { $exists: false },
+      },
+      {
+        $set: this.buildRevokeUpdate(reason, now),
+      },
+    ).exec();
+
+    return {
+      count: result.modifiedCount,
+      sessionIds: objectIds.map(id => asSessionId(id.toString())),
+    };
+  }
+
+  private buildRevokeUpdate(reason?: string, revokedAt = new Date()) {
+    return {
+      revokedAt,
+      ...(reason !== undefined && { revokedReason: reason }),
+    };
+  }
+
   private toSession(record: SessionDoc): Session {
     return {
       id: asSessionId(record._id.toString()),
