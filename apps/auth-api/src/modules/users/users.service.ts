@@ -209,82 +209,236 @@ export class UserService {
   }
 
   async updateProfile(userId: UserId, displayName: string): Promise<User> {
-    const user = await UserModel.findOneAndUpdate(
-      {
-        _id: toObjectId(userId),
-        deletedAt: { $exists: false },
-        status: "active",
-        emailVerified: true,
-      },
-      { $set: { displayName } },
-      { runValidators: true, returnDocument: "after" },
-    )
-      .lean<UserDoc>()
-      .exec();
+    try {
+      const user = await UserModel.findOneAndUpdate(
+        {
+          _id: toObjectId(userId),
+          deletedAt: { $exists: false },
+          status: "active",
+          emailVerified: true,
+        },
+        { $set: { displayName } },
+        { runValidators: true, returnDocument: "after" },
+      )
+        .lean<UserDoc>()
+        .exec();
 
-    if (!user) {
-      throw new AppError(ERROR_CODES.INTERNAL_SERVER_ERROR);
+      if (!user) {
+        const existing = await UserModel.findOne({
+          _id: toObjectId(userId),
+          deletedAt: { $exists: false },
+        })
+          .lean<UserDoc>()
+          .exec();
+
+        if (!existing) {
+          throw new AppError(ERROR_CODES.USER_NOT_FOUND);
+        }
+
+        this.assertAccountCanAuthenticate(this.toUserCredentials(existing));
+        throw new AppError(ERROR_CODES.USER_NOT_FOUND);
+      }
+
+      logger.info(
+        { event: "user.profile.update.success", userId: user._id.toString() },
+        "User profile updated successfully",
+      );
+
+      return this.toUser(user);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
     }
-
-    return this.toUser(user);
   }
 
   async recordLogin(userId: UserId): Promise<void> {
-    const result = await UserModel.updateOne(
-      {
-        _id: toObjectId(userId),
-        deletedAt: { $exists: false },
-        status: "active",
-        emailVerified: true,
-      },
-      { $set: { lastLoginAt: new Date() } },
-    ).exec();
+    try {
+      const result = await UserModel.updateOne(
+        {
+          _id: toObjectId(userId),
+          deletedAt: { $exists: false },
+          status: "active",
+          emailVerified: true,
+        },
+        {
+          $set: {
+            lastLoginAt: new Date(),
+          },
+        },
+      ).exec();
 
-    if (result.matchedCount === 0) {
-      throw new AppError(ERROR_CODES.USER_NOT_FOUND);
+      if (result.matchedCount === 0) {
+        throw new AppError(ERROR_CODES.USER_NOT_FOUND);
+      }
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
     }
   }
 
   async updatePasswordHash(userId: UserId, passwordHash: string): Promise<User> {
-    const record = await UserModel.findOneAndUpdate(
-      {
-        _id: toObjectId(userId),
-        deletedAt: { $exists: false },
-        status: "active",
-        emailVerified: true,
-      },
-      { $set: { passwordHash } },
-      { returnDocument: "after", runValidators: true },
-    )
-      .lean<UserDoc>()
-      .exec();
+    try {
+      const record = await UserModel.findOneAndUpdate(
+        {
+          _id: toObjectId(userId),
+          deletedAt: { $exists: false },
+          status: "active",
+          emailVerified: true,
+        },
+        { $set: { passwordHash } },
+        { returnDocument: "after", runValidators: true },
+      )
+        .lean<UserDoc>()
+        .exec();
 
-    if (!record) {
-      throw new AppError(ERROR_CODES.USER_PASSWORD_UPDATE_FAILED);
+      if (!record) {
+        throw new AppError(ERROR_CODES.USER_PASSWORD_UPDATE_FAILED);
+      }
+
+      return this.toUser(record);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
     }
-
-    return this.toUser(record);
   }
 
   async verifyEmail(userId: UserId): Promise<User> {
-    const user = await UserModel.findOneAndUpdate(
-      {
+    try {
+      const user = await UserModel.findOneAndUpdate(
+        {
+          _id: toObjectId(userId),
+          deletedAt: { $exists: false },
+          status: "pending",
+          emailVerified: false,
+        },
+        { $set: { emailVerified: true, status: "active" } },
+        { runValidators: true, returnDocument: "after" },
+      )
+        .lean<UserDoc>()
+        .exec();
+
+      if (user) {
+        return this.toUser(user);
+      }
+
+      const existing = await UserModel.findOne({
         _id: toObjectId(userId),
         deletedAt: { $exists: false },
-        status: "pending",
-        emailVerified: false,
-      },
-      { $set: { emailVerified: true, status: "active" } },
-      { runValidators: true, returnDocument: "after" },
-    )
-      .lean<UserDoc>()
-      .exec();
+      })
+        .lean<UserDoc>()
+        .exec();
 
-    if (!user) {
+      if (!existing) {
+        throw new AppError(ERROR_CODES.USER_NOT_FOUND);
+      }
+
+      if (existing.status === "active" && existing.emailVerified) {
+        return this.toUser(existing);
+      }
+
+      this.assertAccountIsActive(this.toUser(existing));
       throw new AppError(ERROR_CODES.USER_NOT_FOUND);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async softDelete(userId: UserId): Promise<User> {
+    try {
+      const result = await UserModel.findOneAndUpdate(
+        {
+          _id: toObjectId(userId),
+          deletedAt: { $exists: false },
+          status: { $ne: "deleted" },
+        },
+        {
+          $set: {
+            deletedAt: new Date(),
+            status: "deleted",
+          },
+        },
+        { runValidators: true, returnDocument: "after" },
+      )
+        .lean<UserDoc>()
+        .exec();
+
+      if (!result) {
+        throw new AppError(ERROR_CODES.USER_NOT_FOUND);
+      }
+
+      return this.toUser(result);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async permanentlyDelete(userId: UserId): Promise<User> {
+    try {
+      const user = await UserModel.findOneAndDelete({
+        _id: toObjectId(userId),
+        deletedAt: { $exists: true },
+        status: "deleted",
+      })
+        .lean<UserDoc>()
+        .exec();
+
+      if (!user) {
+        throw new AppError(ERROR_CODES.USER_NOT_FOUND);
+      }
+
+      return this.toUser(user);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async deactivate(userId: UserId): Promise<User> {
+    try {
+      const user = await UserModel.findOneAndUpdate(
+        { _id: toObjectId(userId), status: "active", deletedAt: { $exists: false } },
+        { $set: { status: "deactivated" } },
+        { runValidators: true, returnDocument: "after" },
+      )
+        .lean<UserDoc>()
+        .exec();
+
+      if (!user) {
+        throw new AppError(ERROR_CODES.USER_NOT_FOUND);
+      }
+
+      return this.toUser(user);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  assertAccountIsActive(user: User): void {
+    switch (user.status) {
+      case "deactivated":
+        throw new AppError(ERROR_CODES.USER_ACCOUNT_DEACTIVATED);
+      case "deleted":
+        throw new AppError(ERROR_CODES.USER_ACCOUNT_DELETED);
+      case "inactive":
+        throw new AppError(ERROR_CODES.USER_ACCOUNT_INACTIVE);
+      case "pending":
+        throw new AppError(ERROR_CODES.USER_ACCOUNT_PENDING);
+      case "suspended":
+        throw new AppError(ERROR_CODES.USER_ACCOUNT_SUSPENDED);
+      case "active":
+        return;
+    }
+  }
+
+  assertAccountCanAuthenticate(user: UserCredentials): void {
+    if (!user.emailVerified) {
+      throw new AppError(ERROR_CODES.USER_EMAIL_NOT_VERIFIED);
     }
 
-    return this.toUser(user);
+    this.assertAccountIsActive(user);
   }
 
   private toUser(record: UserDoc): User {
@@ -293,9 +447,15 @@ export class UserService {
       email: record.email,
       displayName: record.displayName,
       status: record.status,
-      ...(record.lastLoginAt && { lastLoginAt: record.lastLoginAt }),
-      ...(record.managedBy && { managedBy: asOrganizationId(record.managedBy.toString()) }),
-      ...(record.deletedAt && { deletedAt: record.deletedAt }),
+      ...(record.lastLoginAt && {
+        lastLoginAt: record.lastLoginAt,
+      }),
+      ...(record.managedBy && {
+        managedBy: asOrganizationId(record.managedBy.toString()),
+      }),
+      ...(record.deletedAt && {
+        deletedAt: record.deletedAt,
+      }),
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
     };
