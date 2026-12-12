@@ -350,6 +350,167 @@ export class AuthService {
     );
   }
 
+  async resetPassword(token: string, password: string): Promise<User> {
+    await this.recoveryService.getTokenSubject(token, "PASSWORD_RESET");
+
+    const passwordHash = await this.passwordService.hash(password);
+    const consumedToken = await this.recoveryService.consumePasswordResetToken(token);
+
+    let user: User;
+    try {
+      user = await this.userService.updatePasswordHash(
+        consumedToken.userId,
+        passwordHash,
+      );
+    } catch (error) {
+      if (!(error instanceof AppError)) {
+        await Promise.allSettled([
+          this.recoveryService.releaseConsumedToken(consumedToken.id),
+        ]);
+      }
+      throw error;
+    }
+
+    const revoked = await this.sessionService.revokeAllForUser(
+      user.id,
+      undefined,
+      "Password reset",
+    );
+    await this.refreshTokenService.revokeBySessionIds(revoked.sessionIds);
+
+    logger.info(
+      { event: "auth.password.reset.success", userId: user.id },
+      "Password reset successfully",
+    );
+
+    return user;
+  }
+
+  async changePassword(userId: UserId, data: ChangePassword): Promise<User> {
+    if (data.currentPassword === data.newPassword) {
+      throw new AppError(ERROR_CODES.AUTH_NEW_PASSWORD_SAME_AS_CURRENT);
+    }
+
+    const user = await this.userService.getCredentialsById(userId);
+
+    this.userService.assertAccountCanAuthenticate(user);
+
+    const isValidPassword = await this.passwordService.verify(
+      data.currentPassword,
+      user.passwordHash,
+    );
+
+    if (!isValidPassword) {
+      throw new AppError(ERROR_CODES.AUTH_INVALID_CREDENTIALS);
+    }
+
+    const passwordHash = await this.passwordService.hash(data.newPassword);
+
+    const [updatedUser, revoked] = await Promise.all([
+      this.userService.updatePasswordHash(userId, passwordHash),
+      this.sessionService.revokeAllForUser(userId, undefined, "Password changed"),
+    ]);
+
+    await this.refreshTokenService.revokeBySessionIds(revoked.sessionIds);
+
+    logger.info(
+      {
+        event: "auth.password.change.success",
+        userId: updatedUser.id,
+      },
+      "Password changed successfully",
+    );
+
+    return updatedUser;
+  }
+
+  async getSessions(
+    organizationId: OrganizationId,
+    userId: UserId,
+    options?: FindManyOptions,
+  ): Promise<PaginatedResult<Session>> {
+    return this.sessionService.listByUser(
+      {
+        organizationId,
+        userId,
+        activeOnly: true,
+      },
+      options,
+    );
+  }
+
+  async revokeSession(sessionId: SessionId, actorId: ActorId): Promise<Session> {
+    const session = await this.sessionService.revoke(
+      sessionId,
+      actorId,
+      "User revoked session",
+    );
+    await this.refreshTokenService.revokeBySessionIds([session.id]);
+
+    logger.info(
+      {
+        event: "auth.session.revoked",
+        organizationId: session.organizationId,
+        sessionId: session.id,
+        userId: session.userId,
+      },
+      "Session revoked successfully",
+    );
+
+    return session;
+  }
+
+  async revokeAllSessions(
+    organizationId: OrganizationId,
+    userId: UserId,
+  ): Promise<number> {
+    const revoked = await this.sessionService.revokeAllForUser(
+      userId,
+      organizationId,
+      "User revoked all sessions",
+    );
+    await this.refreshTokenService.revokeBySessionIds(revoked.sessionIds);
+
+    logger.info(
+      {
+        event: "auth.sessions.revoked_all",
+        organizationId,
+        userId,
+        count: revoked.count,
+      },
+      "All user sessions revoked successfully",
+    );
+
+    return revoked.count;
+  }
+
+  async revokeOtherSessions(
+    sessionId: SessionId,
+    organizationId: OrganizationId,
+    userId: UserId,
+  ): Promise<number> {
+    const revoked = await this.sessionService.revokeOthersForUser(
+      sessionId,
+      userId,
+      organizationId,
+      "User revoked other sessions",
+    );
+    await this.refreshTokenService.revokeBySessionIds(revoked.sessionIds);
+
+    logger.info(
+      {
+        event: "auth.sessions.revoked_others",
+        organizationId,
+        userId,
+        preservedSessionId: sessionId,
+        count: revoked.count,
+      },
+      "Other user sessions revoked successfully",
+    );
+
+    return revoked.count;
+  }
+
   private async handleRefreshTokenReuse(
     replayedToken: {
       id: Parameters<RefreshTokenService["markReuseDetected"]>[0];
