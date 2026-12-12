@@ -174,6 +174,235 @@ export class AuthService {
     };
   }
 
+  async logoutUser(data: LogoutType): Promise<Session> {
+    // Revoke session first so access tokens fail immediately even if token cleanup fails.
+    const session = await this.sessionService.revoke(
+      data.sessionId,
+      data.userId,
+      "User logout",
+    );
+
+    await this.refreshTokenService.revokeBySessionIds([session.id]);
+
+    logger.info(
+      {
+        event: "auth.logout.success",
+        userId: data.userId,
+        sessionId: session.id,
+        organizationId: data.organizationId,
+      },
+      "User logged out successfully",
+    );
+
+    return session;
+  }
+
+  async refreshAccessToken(refreshToken: RefreshToken): Promise<CreateSessionResult> {
+    const now = new Date();
+    const consumeResult = await this.refreshTokenService.consume(refreshToken, now);
+
+    if (consumeResult.status === "reuse_detected") {
+      return this.handleRefreshTokenReuse(consumeResult.token, now);
+    }
+
+    if (consumeResult.status !== "success") {
+      throw new AppError(ERROR_CODES.AUTH_INVALID_REFRESH_TOKEN);
+    }
+
+    const consumedToken = consumeResult.token;
+    let session: Session;
+
+    try {
+      session = await this.sessionService.touchAndValidateForRefresh(
+        consumedToken.sessionId,
+        now,
+      );
+    } catch (error) {
+      await Promise.allSettled([
+        this.refreshTokenService.revokeFamily(consumedToken.tokenFamilyId, now),
+      ]);
+      throw error;
+    }
+
+    try {
+      const auth = await this.authorizationService.getMemberAuthorization({
+        memberId: session.memberId,
+        userId: session.userId,
+        organizationId: session.organizationId,
+      });
+
+      const { refreshToken: newRefreshToken } =
+        await this.refreshTokenService.issueReplacement({
+          sessionId: session.id,
+          parentTokenId: consumedToken.id,
+          tokenFamilyId: consumedToken.tokenFamilyId,
+          sessionExpiresAt: session.expiresAt,
+        });
+
+      const accessToken = this.accessTokenService.sign({
+        sub: session.userId,
+        sid: session.id,
+        orgId: session.organizationId,
+        memberId: session.memberId,
+        jti: randomUUID(),
+        type: "access",
+        permissions: auth.permissions,
+        isOwner: auth.isOwner,
+      });
+
+      logger.info(
+        {
+          event: "auth.token.refresh.success",
+          sessionId: session.id,
+          userId: session.userId,
+        },
+        "Access token refreshed successfully",
+      );
+
+      return {
+        refreshToken: newRefreshToken,
+        accessToken,
+      };
+    } catch (error) {
+      // Fail closed: revoke session and token family so no half-rotated state persists.
+      await Promise.allSettled([
+        this.sessionService.revokeSystem(
+          session.id,
+          "Refresh token rotation failed",
+          now,
+        ),
+        this.refreshTokenService.revokeFamily(consumedToken.tokenFamilyId, now),
+      ]);
+      throw error;
+    }
+  }
+
+  async verifyEmail(token: string): Promise<void> {
+    const verificationToken =
+      await this.recoveryService.consumeEmailVerificationToken(token);
+
+    try {
+      await this.userService.verifyEmail(verificationToken.userId);
+    } catch (error) {
+      if (!(error instanceof AppError)) {
+        await Promise.allSettled([
+          this.recoveryService.releaseConsumedToken(verificationToken.id),
+        ]);
+      }
+      throw error;
+    }
+
+    logger.info(
+      { event: "auth.email.verify.success", userId: verificationToken.userId },
+      "Email verified successfully",
+    );
+  }
+
+  async resendVerification(email: string): Promise<void> {
+    const user = await this.userService.getByEmail(email);
+
+    if (user.status !== "pending") {
+      throw new AppError(ERROR_CODES.USER_ALREADY_ACTIVE);
+    }
+
+    const { token, expiresAt } =
+      await this.recoveryService.createEmailVerificationToken(user.id);
+
+    const { html, subject, text } = resendVerificationEmailTemplate({
+      displayName: user.displayName,
+      expiresAt: expiresAt.toISOString(),
+      verificationUrl: `${config.app.frontendUrl}/verify-email?token=${token}`,
+    });
+
+    await sendEmail({ html, subject, to: user.email, text });
+
+    logger.info(
+      {
+        event: "auth.email.verification.resend.requested",
+        userId: user.id,
+      },
+      "Verification email resend requested",
+    );
+  }
+
+  async forgotPassword(email: string): Promise<void> {
+    const user = await this.userService.getCredentialsByEmail(email);
+
+    this.userService.assertAccountCanAuthenticate(user);
+
+    const { token, expiresAt } =
+      await this.recoveryService.createPasswordResetToken(user.id);
+
+    const { html, subject, text } = passwordResetEmailTemplate({
+      displayName: user.displayName,
+      expiresAt: expiresAt.toISOString(),
+      resetUrl: `${config.app.frontendUrl}/change-password?token=${token}`,
+    });
+
+    await sendEmail({ html, subject, to: user.email, text });
+
+    logger.info(
+      {
+        event: "auth.password.reset.requested",
+        userId: user.id,
+      },
+      "Password reset requested",
+    );
+  }
+
+  private async handleRefreshTokenReuse(
+    replayedToken: {
+      id: Parameters<RefreshTokenService["markReuseDetected"]>[0];
+      sessionId: SessionId;
+      tokenFamilyId: Parameters<RefreshTokenService["revokeFamily"]>[0];
+    },
+    now: Date,
+  ): Promise<never> {
+    const session = await this.sessionService.findById(replayedToken.sessionId);
+
+    if (!session) {
+      await this.refreshTokenService.revokeFamily(replayedToken.tokenFamilyId, now);
+      throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+    }
+
+    if (session.revokedAt) {
+      await this.refreshTokenService.revokeFamily(replayedToken.tokenFamilyId, now);
+      throw new AppError(ERROR_CODES.AUTH_INVALID_REFRESH_TOKEN);
+    }
+
+    if (session.expiresAt <= now) {
+      await this.refreshTokenService.revokeFamily(replayedToken.tokenFamilyId, now);
+      throw new AppError(ERROR_CODES.AUTH_SESSION_EXPIRED);
+    }
+
+    // Revoke session first so access tokens fail immediately.
+    await this.sessionService.revokeSystem(
+      session.id,
+      "Refresh token reuse detected",
+      now,
+    );
+
+    await Promise.all([
+      this.refreshTokenService.markReuseDetected(replayedToken.id),
+      this.refreshTokenService.revokeFamily(replayedToken.tokenFamilyId, now),
+      this.refreshTokenService.revokeBySessionIds([session.id], now),
+    ]);
+
+    logger.warn(
+      {
+        event: "auth.refresh_token.reuse_detected",
+        sessionId: session.id,
+        userId: session.userId,
+        organizationId: session.organizationId,
+        tokenFamilyId: replayedToken.tokenFamilyId,
+        replayedTokenId: replayedToken.id,
+      },
+      "Refresh token reuse detected; session and token family revoked",
+    );
+
+    throw new AppError(ERROR_CODES.AUTH_REFRESH_TOKEN_REUSE_DETECTED);
+  }
+
   private async registerWithInvitation(
     data: RegisterType,
     email: string,
