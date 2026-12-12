@@ -1,7 +1,9 @@
+import { AccessTokenService } from "./modules/auth/access-token.service.js";
 import { AuthController } from "./modules/auth/auth.controller.js";
 import { AuthService } from "./modules/auth/auth.service.js";
 import { PasswordService } from "./modules/auth/password.service.js";
 import { RecoveryService } from "./modules/auth/recovery.service.js";
+import { RefreshTokenService } from "./modules/auth/refresh-token.service.js";
 import { SessionService } from "./modules/auth/session.service.js";
 import { ApiKeyController } from "./modules/organization/api-keys/api-key.controller.js";
 import { ApiKeyService } from "./modules/organization/api-keys/api-key.service.js";
@@ -19,17 +21,19 @@ import { RoleService } from "./modules/organization/roles/role.service.js";
 import { UserController } from "./modules/users/users.controller.js";
 import { UserService } from "./modules/users/users.service.js";
 
+const authorizationService = new AuthorizationService();
 const sessionService = new SessionService();
+const refreshTokenService = new RefreshTokenService();
+const accessTokenService = new AccessTokenService();
 const passwordService = new PasswordService();
 const recoveryService = new RecoveryService();
-const authorizationService = new AuthorizationService();
 const organizationService = new OrganizationService(authorizationService);
 const apiKeyService = new ApiKeyService();
 const memberService = new MembersService();
 const roleService = new RoleService();
 const permissionService = new PermissionService();
 
-const userService = new UserService(sessionService);
+const userService = new UserService();
 
 const invitationService = new InvitationService(
   userService,
@@ -40,11 +44,14 @@ const invitationService = new InvitationService(
 const authService = new AuthService(
   userService,
   sessionService,
+  refreshTokenService,
+  accessTokenService,
   passwordService,
   recoveryService,
   memberService,
   invitationService,
   organizationService,
+  authorizationService,
 );
 
 const userController = new UserController(userService);
@@ -61,6 +68,8 @@ export {
   authController,
   userService,
   sessionService,
+  refreshTokenService,
+  accessTokenService,
   organizationController,
   apiKeyController,
   authorizationService,
