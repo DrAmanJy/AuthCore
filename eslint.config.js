@@ -164,5 +164,15 @@ export default defineConfig(
     },
   },
 
+  {
+    files: ["**/tests/**/*.ts"],
+    extends: [tseslint.configs.disableTypeChecked],
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+      },
+    },
+  },
+
   prettier,
 );

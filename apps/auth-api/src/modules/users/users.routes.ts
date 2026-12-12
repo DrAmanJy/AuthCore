@@ -14,15 +14,12 @@ userRouter.use(validateAccessToken);
 // Authenticated user
 // ─────────────────────────────────────────────
 
-userRouter.get("/me", userController.getAuthenticatedUser);
+userRouter.get("/me", userController.getMe);
 userRouter.patch(
   "/profile",
   validateBody(updateUserProfile),
   userController.updateProfile,
 );
-
-userRouter.post("/deactivate", userController.deactivate);
-userRouter.delete("/", userController.deleteUser);
 
 userRouter.get("/invitation", invitationController.getUserInvites);
 userRouter.post(
@@ -33,25 +30,5 @@ userRouter.post(
   "/:organizationId/invitation/:invitationId/reject",
   invitationController.rejectInvitation,
 );
-
-// ─────────────────────────────────────────────
-// Admin
-// ─────────────────────────────────────────────
-// Paused deu to no system admin implemented
-
-// userRouter.get(
-//   "/:userId",
-//   validateAccessToken,
-//   validateParams(userParamsSchema),
-//   userController.getUserById,
-// );
-// userRouter.get("/", validateAccessToken, userController.getAllUsers);
-// userRouter.patch(
-//   "/:userId/status",
-//   validateAccessToken,
-//   validateParams(userParamsSchema),
-//   validateBody(changeStatusSchema),
-//   userController.changeUserStatus,
-// );
 
 export { userRouter };

@@ -5,9 +5,10 @@ import type { Device, SessionId } from "../../types/index.js";
 import { asRefreshToken } from "../../types/index.js";
 import { getDurationMs } from "../../utils/time.utils.js";
 import type {
+  ChangePassword,
   ForgotPassword,
   ResetPassword,
-  ChangePassword,
+  VerifyEmail,
 } from "@authcore/contracts";
 
 import type { AuthService } from "./auth.service.js";
@@ -26,10 +27,6 @@ import { AppError } from "../../errors/app-error.js";
 const REFRESH_TOKEN_COOKIE =
   config.nodeEnv === "production" ? "__Host-refresh_token" : "refresh_token";
 
-type EmailParams = {
-  email: string;
-};
-
 export class AuthController {
   constructor(private readonly authService: AuthService) {
     this.register = this.register.bind(this);
@@ -44,6 +41,7 @@ export class AuthController {
     this.getSessions = this.getSessions.bind(this);
     this.revokeSession = this.revokeSession.bind(this);
     this.revokeAllSessions = this.revokeAllSessions.bind(this);
+    this.revokeOtherSessions = this.revokeOtherSessions.bind(this);
   }
 
   async register(req: Request<unknown, unknown, RegisterType>, res: Response) {
@@ -81,16 +79,17 @@ export class AuthController {
   }
 
   async logout(req: Request, res: Response) {
-    const { orgId, sub } = getAuthToken(req);
+    const { orgId, sub, sid } = getAuthToken(req);
 
-    const user = await this.authService.logoutUser({
+    const session = await this.authService.logoutUser({
       organizationId: orgId,
       userId: sub,
+      sessionId: sid,
     });
 
     this.clearRefreshTokenCookie(res);
 
-    sendSuccess(res, user, "User successfully logout");
+    sendSuccess(res, session, "User successfully logout");
   }
 
   async refreshAccessToken(req: Request, res: Response) {
@@ -111,7 +110,7 @@ export class AuthController {
     sendSuccess(res, result.accessToken, "Access token refreshed successfully");
   }
 
-  async verifyEmail(req: Request<unknown, unknown, { token: string }>, res: Response) {
+  async verifyEmail(req: Request<unknown, unknown, VerifyEmail>, res: Response) {
     const { token } = req.body;
 
     await this.authService.verifyEmail(token);
@@ -119,7 +118,7 @@ export class AuthController {
     sendNoContent(res);
   }
 
-  async resendVerification(req: Request<unknown, unknown, EmailParams>, res: Response) {
+  async resendVerification(req: Request<unknown, unknown, ForgotPassword>, res: Response) {
     const { email } = req.body;
 
     await this.authService.resendVerification(email.trim());
@@ -180,6 +179,14 @@ export class AuthController {
     const count = await this.authService.revokeAllSessions(orgId, sub);
 
     sendSuccess(res, count, "Sessions successfully revoked");
+  }
+
+  async revokeOtherSessions(req: Request, res: Response) {
+    const { orgId, sub, sid } = getAuthToken(req);
+
+    const count = await this.authService.revokeOtherSessions(sid, orgId, sub);
+
+    sendSuccess(res, count, "Other sessions successfully revoked");
   }
 
   private setRefreshTokenCookie(res: Response, refreshToken: string): void {

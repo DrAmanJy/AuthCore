@@ -1,26 +1,34 @@
 # AuthCore (v1.1.0)
 
-A high-performance centralized authentication, authorization, and multi-tenant organization management platform built with Node.js, Express, TypeScript, MongoDB, and AWS SQS.
+A centralized multi-tenant authentication, authorization, and organization management platform built with Express 5, TypeScript, MongoDB (Mongoose), and Zod.
 
-## Features
-- **Multi-Tenant Organization Management**: Organizations, memberships, invitations, and hierarchical RBAC roles.
-- **Granular RBAC Authorization**: Action-level permission middleware (`org:*`, `members:*`, `roles:*`, `api_keys:*`, `audit:*`).
-- **Cryptographic Security**: RSA JWT access tokens, Argon2 password hashing, SHA-256 token families, and HMAC API keys.
-- **Atomic Refresh Token Rotation**: Optimistic concurrency with automated token reuse breach detection and family revocation.
-- **Audit Logging**: Asynchronous audit logging of authentication and organization security events.
-- **Rate Limiting**: Sliding-window rate limiters protecting against brute-force and abuse.
-- **Asynchronous Email Worker**: SQS-driven worker for verification, invitations, and password recovery.
-- **Health & Readiness Probes**: Kubernetes-ready `/health/live` and `/health/ready` endpoints.
+## Key Capabilities
+
+- **Multi-Tenant Organization RBAC**: Organizations, memberships, state-machine invitations, roles, custom/system permissions, and owner guards.
+- **Cryptographic Token Lifecycle**: RS256 JWT access tokens with Zod claim validation, Argon2 password hashing, and 64-byte HMAC-SHA-256 refresh tokens and recovery tokens.
+- **Atomic Refresh Token Rotation**: Optimistic single-use token consumption with session-aware replay detection, token-family revocation, and fail-closed error recovery.
+- **Session Management**: Active session listing, current-session logout, single-session revocation, and revoke-other-sessions support.
+- **Structured Logging & Shared Contracts**: Workspace packages for environment validation, Zod schemas/types, Resend email templates, and Pino request-correlated logging.
+- **Health Probe**: `/api/health/live` liveness endpoint.
 
 ## Workspace Architecture
-```
+
+```text
 ├── apps/
-│   ├── auth-api       # Main Express REST API with RBAC & Audit Logging
-│   └── worker         # AWS SQS email consumption worker
+│   └── auth-api        # Express 5 REST API (auth, users, organizations, RBAC)
 └── packages/
-    ├── config         # Environment validation and duration parsing
-    ├── contracts      # Shared Zod schemas, types, and permissions
-    ├── database       # MongoDB client, models, and repository interfaces
-    ├── logger         # Structured Pino logging with context tracking
-    └── queue          # AWS SQS publisher & queue abstractions
+    ├── config          # Environment validation and duration parsing (@authcore/config)
+    ├── contracts       # Shared Zod schemas, DTO types, and permissions (@authcore/contracts)
+    ├── email           # Resend transport and typed email templates (@authcore/email)
+    └── logger          # Pino logger with AsyncLocalStorage request context (@authcore/logger)
 ```
+
+## Documentation
+
+Full technical and API documentation lives in [`docs/`](./docs/README.md):
+
+- [Documentation Index & Project Progress](./docs/README.md)
+- [Architecture Guide](./docs/architecture.md)
+- [Security & Authentication](./docs/security-and-auth.md)
+- [API Routes & Working Status](./docs/api-routes.md)
+- [Getting Started & Testing](./docs/getting-started.md)

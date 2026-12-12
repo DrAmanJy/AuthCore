@@ -1,207 +1,157 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import jwt from "jsonwebtoken";
 import type { QueryFilter, Types } from "mongoose";
 
 import { config } from "@authcore/config";
-import { SYSTEM_PERMISSIONS } from "@authcore/contracts";
 
 import { mapDatabaseError } from "../../db/database-error.utils.js";
-import type { MemberStatus } from "../../db/models/member.model.js";
-import MemberModel from "../../db/models/member.model.js";
-import { RefreshTokenModel } from "../../db/models/refresh-token.model.js";
-import { RoleModel } from "../../db/models/role.model.js";
-import SessionModel, { type ISession } from "../../db/models/session.model.js";
+import SessionModel, { type SessionDoc } from "../../db/models/session.model.js";
 import { toObjectId } from "../../db/object-id.utils.js";
 import { buildPaginatedResult, clampPaginationLimit } from "../../db/pagination.utils.js";
 import { AppError } from "../../errors/app-error.js";
 import { ERROR_CODES } from "../../errors/error-codes.js";
 import {
+  asMemberId,
   asOrganizationId,
-  asRefreshToken,
-  asRefreshTokenHash,
-  asRefreshTokenId,
   asSessionId,
-  asTokenFamilyId,
   asUserId,
-  type ActorId,
+  type Device,
   type FindManyOptions,
+  type MemberId,
   type OrganizationId,
   type PaginatedResult,
-  type RefreshToken,
-  type RefreshTokenHash,
-  type RefreshTokenId,
-  type RefreshTokenRecord,
   type Session,
   type SessionId,
-  type UpdateSessionData,
   type UserId,
 } from "../../types/index.js";
-import { getExpiryTime } from "../../utils/time.utils.js";
-import type {
-  AccessTokenPayload,
-  CreateSessionResult,
-  CreateSessionType,
-  FindUserAllSessionType,
-} from "./auth.types.js";
+import { getDurationMs, getExpiryTime } from "../../utils/time.utils.js";
+import type { FindUserAllSessionType } from "./auth.types.js";
 
-type MongoSessionRecord = {
+type SessionIdProjection = {
   _id: Types.ObjectId;
-  userId: Types.ObjectId;
-  organizationId: Types.ObjectId;
-  device: ISession["device"];
-  lastUsedAt: Date;
-  expiresAt: Date;
-  revokedAt?: Date;
-  revokedReason?: string;
-  createdAt: Date;
-  updatedAt: Date;
 };
 
-type MongoRefreshTokenRecord = {
-  _id: Types.ObjectId;
-  sessionId: Types.ObjectId;
-  tokenHash: string;
-  tokenFamilyId: string;
-  parentTokenId?: Types.ObjectId;
-  expiresAt: Date;
-  usedAt?: Date;
-  revokedAt?: Date;
-  reuseDetected: boolean;
-  createdAt: Date;
-  updatedAt: Date;
+export type CreateSessionRecordInput = {
+  userId: UserId;
+  memberId: MemberId;
+  organizationId: OrganizationId;
+  device: Device;
+  expiresAt?: Date;
 };
+
+export type SessionValidationSnapshot = Pick<
+  Session,
+  "id" | "userId" | "memberId" | "organizationId" | "lastUsedAt" | "expiresAt"
+>;
+
+export type ExtendSessionInput = {
+  expiresAt: Date;
+};
+
+export type ListSessionsOptions = FindManyOptions & {
+  sortOrder?: "asc" | "desc";
+};
+
+export type RevokedSessionsResult = {
+  count: number;
+  sessionIds: SessionId[];
+};
+
+const DEFAULT_TOUCH_THROTTLE_MS = 60_000;
 
 export class SessionService {
-  async getUserPermissions(
-    organizationId: OrganizationId,
-    userId: UserId,
-  ): Promise<{ permissions: string[]; isOwner: boolean }> {
+  async create(data: CreateSessionRecordInput): Promise<Session> {
+    const expiresAt = data.expiresAt ?? getExpiryTime(config.auth.sessionExpiry);
+
     try {
-      const member = await MemberModel.findOne({
-        organizationId: toObjectId(organizationId),
-        userId: toObjectId(userId),
-        deletedAt: { $exists: false },
-      })
-        .select("status isOwner roleId")
-        .lean<{
-          status: MemberStatus;
-          isOwner: boolean;
-          roleId: Types.ObjectId;
-        }>()
-        .exec();
-
-      if (member?.status !== "active") {
-        return { permissions: [], isOwner: false };
-      }
-
-      if (member.isOwner) {
-        return { permissions: Object.values(SYSTEM_PERMISSIONS), isOwner: true };
-      }
-
-      const role = await RoleModel.findOne({
-        _id: member.roleId,
-        organizationId: toObjectId(organizationId),
-        deletedAt: { $exists: false },
-      })
-        .populate({ path: "permissionIds", select: "key" })
-        .lean<{ permissionIds: Array<{ key: string }> }>()
-        .exec();
-
-      return {
-        permissions: role?.permissionIds.map(({ key }) => key) ?? [],
-        isOwner: false,
-      };
-    } catch (error) {
-      throw mapDatabaseError(error);
-    }
-  }
-
-  async createSession(data: CreateSessionType): Promise<CreateSessionResult> {
-    const { refreshToken, refreshTokenHash } = this.generateRefreshToken();
-    const sessionExpiresAt = getExpiryTime(config.auth.sessionExpiry);
-
-    let session: Session;
-    try {
-      const createdSession = await SessionModel.create({
+      const created = await SessionModel.create({
         userId: toObjectId(data.userId),
         organizationId: toObjectId(data.organizationId),
+        memberId: toObjectId(data.memberId),
         device: data.device,
-        expiresAt: sessionExpiresAt,
+        expiresAt,
       });
 
-      session = this.toSessionType(createdSession.toObject());
-
-      const tokenFamilyId = asTokenFamilyId(randomUUID());
-      const refreshTokenExpiresAt = this.getRefreshTokenExpiry(session.expiresAt);
-
-      await RefreshTokenModel.create({
-        sessionId: toObjectId(session.id),
-        tokenHash: refreshTokenHash,
-        tokenFamilyId,
-        expiresAt: refreshTokenExpiresAt,
-      });
+      return this.toSession(created.toObject());
     } catch (error) {
+      if (error instanceof AppError) throw error;
       throw mapDatabaseError(error);
     }
+  }
 
-    let permissions = data.permissions;
-    let isOwner = data.isOwner;
+  async getById(sessionId: SessionId): Promise<Session> {
+    const session = await this.findById(sessionId);
 
-    if (!permissions || isOwner === undefined) {
-      const resolved = await this.getUserPermissions(data.organizationId, data.userId);
-      permissions = permissions ?? resolved.permissions;
-      isOwner = isOwner ?? resolved.isOwner;
+    if (!session) {
+      throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
     }
 
-    const accessToken = this.generateAccessToken({
-      sub: session.userId,
-      sid: session.id,
-      orgId: session.organizationId,
-      jti: randomUUID(),
-      type: "access",
-      permissions,
-      isOwner,
-    });
-
-    return {
-      refreshToken,
-      accessToken,
-    };
+    return session;
   }
 
-  async getSessionById(sessionId: SessionId): Promise<Session | null> {
-    const session = await this.findSessionById(sessionId);
+  async findById(sessionId: SessionId): Promise<Session | null> {
+    try {
+      const record = await SessionModel.findOne({ _id: toObjectId(sessionId) })
+        .lean<SessionDoc>()
+        .exec();
 
-    return this.assertSession(session);
+      return record ? this.toSession(record) : null;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
   }
 
-  async getPaginatedUserSessions(params: {
-    userId: UserId;
-    organizationId: OrganizationId;
-    limit?: number;
-    skip?: number;
-  }): Promise<PaginatedResult<Session>> {
-    return this.getUserSessions(
-      {
-        userId: params.userId,
-        organizationId: params.organizationId,
-        activeOnly: true,
-      },
-      params.limit ? { limit: params.limit } : undefined,
-    );
+  async getActiveSnapshot(
+    sessionId: SessionId,
+  ): Promise<SessionValidationSnapshot | null> {
+    try {
+      const now = new Date();
+      const record = await SessionModel.findOne({
+        _id: toObjectId(sessionId),
+        revokedAt: { $exists: false },
+        expiresAt: { $gt: now },
+      })
+        .select("_id userId memberId organizationId lastUsedAt expiresAt")
+        .lean<
+          Pick<
+            SessionDoc,
+            "_id" | "userId" | "memberId" | "organizationId" | "lastUsedAt" | "expiresAt"
+          >
+        >()
+        .exec();
+
+      if (!record) {
+        return null;
+      }
+
+      return {
+        id: asSessionId(record._id.toString()),
+        userId: asUserId(record.userId.toString()),
+        memberId: asMemberId(record.memberId.toString()),
+        organizationId: asOrganizationId(record.organizationId.toString()),
+        lastUsedAt: record.lastUsedAt,
+        expiresAt: record.expiresAt,
+      };
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
   }
 
-  async getUserSessions(
+  async listByUser(
     data: FindUserAllSessionType,
-    options?: FindManyOptions,
+    options?: ListSessionsOptions,
   ): Promise<PaginatedResult<Session>> {
     try {
       const limit = clampPaginationLimit(options, 50);
+      const sortDirection = options?.sortOrder === "desc" ? -1 : 1;
 
-      const filter: QueryFilter<ISession> = {
+      const filter: QueryFilter<SessionDoc> = {
         userId: toObjectId(data.userId),
-        organizationId: toObjectId(data.organizationId),
       };
+
+      if (data.organizationId) {
+        filter.organizationId = toObjectId(data.organizationId);
+      }
 
       if (data.activeOnly) {
         filter.revokedAt = { $exists: false };
@@ -209,72 +159,254 @@ export class SessionService {
       }
 
       if (options?.cursor) {
-        filter._id = { $gt: toObjectId(options.cursor) };
+        filter._id =
+          sortDirection === -1
+            ? { $lt: toObjectId(options.cursor) }
+            : { $gt: toObjectId(options.cursor) };
       }
 
       const records = await SessionModel.find(filter)
-        .sort({ _id: 1 })
+        .sort({ _id: sortDirection })
         .limit(limit + 1)
-        .lean<MongoSessionRecord[]>()
+        .lean<SessionDoc[]>()
         .exec();
 
-      return buildPaginatedResult(records, limit, record => this.toSessionType(record));
-    } catch (error) {
-      throw mapDatabaseError(error);
-    }
-  }
-
-  async updateSession(sessionId: SessionId, data: UpdateSessionData): Promise<Session> {
-    try {
-      const record = await SessionModel.findByIdAndUpdate(
-        toObjectId(sessionId),
-        { $set: data },
-        {
-          returnDocument: "after",
-          runValidators: true,
-        },
-      )
-        .lean<MongoSessionRecord>()
-        .exec();
-
-      return this.assertSession(record ? this.toSessionType(record) : null);
+      return buildPaginatedResult(records, limit, record => this.toSession(record));
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw mapDatabaseError(error);
     }
   }
 
-  async revokeSession(sessionId: SessionId, actorId: ActorId): Promise<Session> {
+  async countActiveByUser(
+    userId: UserId,
+    organizationId?: OrganizationId,
+  ): Promise<number> {
     try {
-      const record = await SessionModel.findOneAndUpdate(
+      const filter: QueryFilter<SessionDoc> = {
+        userId: toObjectId(userId),
+        revokedAt: { $exists: false },
+        expiresAt: { $gt: new Date() },
+      };
+
+      if (organizationId) {
+        filter.organizationId = toObjectId(organizationId);
+      }
+
+      return await SessionModel.countDocuments(filter).exec();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async touch(
+    sessionId: SessionId,
+    throttleMs = DEFAULT_TOUCH_THROTTLE_MS,
+  ): Promise<boolean> {
+    try {
+      const now = new Date();
+      const filter: QueryFilter<SessionDoc> = {
+        _id: toObjectId(sessionId),
+        revokedAt: { $exists: false },
+        expiresAt: { $gt: now },
+      };
+
+      if (throttleMs > 0) {
+        const cutoff = new Date(now.getTime() - throttleMs);
+        filter.$or = [
+          { lastUsedAt: { $lte: cutoff } },
+          { lastUsedAt: { $exists: false } },
+        ];
+      }
+
+      const result = await SessionModel.updateOne(filter, {
+        $set: { lastUsedAt: now },
+      }).exec();
+
+      return result.modifiedCount > 0;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async touchAndValidateForRefresh(
+    sessionId: SessionId,
+    now = new Date(),
+  ): Promise<Session> {
+    let activeRecord: SessionDoc | null;
+    try {
+      activeRecord = await SessionModel.findOneAndUpdate(
         {
           _id: toObjectId(sessionId),
-          userId: toObjectId(actorId),
           revokedAt: { $exists: false },
+          expiresAt: { $gt: now },
         },
-        { $set: this.buildRevokeUpdate() },
+        {
+          $set: { lastUsedAt: now },
+        },
+        {
+          returnDocument: "after",
+        },
+      )
+        .lean<SessionDoc>()
+        .exec();
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
+
+    if (activeRecord) {
+      return this.toSession(activeRecord);
+    }
+
+    const existing = await this.findById(sessionId);
+    if (!existing) {
+      throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+    }
+
+    if (existing.revokedAt) {
+      throw new AppError(ERROR_CODES.AUTH_SESSION_REVOKED);
+    }
+
+    throw new AppError(ERROR_CODES.AUTH_SESSION_EXPIRED);
+  }
+
+  async updateDevice(
+    sessionId: SessionId,
+    userId: UserId,
+    device: Device,
+  ): Promise<Session> {
+    try {
+      const now = new Date();
+      const session = await SessionModel.findOneAndUpdate(
+        {
+          _id: toObjectId(sessionId),
+          userId: toObjectId(userId),
+          revokedAt: { $exists: false },
+          expiresAt: { $gt: now },
+        },
+        { $set: { device, lastUsedAt: now } },
         {
           returnDocument: "after",
           runValidators: true,
         },
       )
-        .lean<MongoSessionRecord>()
+        .lean<SessionDoc>()
         .exec();
 
-      return this.assertSession(record ? this.toSessionType(record) : null);
+      if (!session) {
+        throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+      }
+
+      return this.toSession(session);
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw mapDatabaseError(error);
     }
   }
 
-  async revokeAllUserSessions(
+  async extend(
+    sessionId: SessionId,
+    userId: UserId,
+    data: ExtendSessionInput,
+  ): Promise<Session> {
+    const now = new Date();
+    const maxExpiresAt = new Date(
+      now.getTime() + getDurationMs(config.auth.sessionExpiry),
+    );
+
+    if (data.expiresAt <= now || data.expiresAt > maxExpiresAt) {
+      throw new AppError(ERROR_CODES.VALIDATION_FAILED);
+    }
+
+    try {
+      const session = await SessionModel.findOneAndUpdate(
+        {
+          _id: toObjectId(sessionId),
+          userId: toObjectId(userId),
+          revokedAt: { $exists: false },
+          expiresAt: { $gt: now },
+        },
+        { $set: { expiresAt: data.expiresAt } },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .lean<SessionDoc>()
+        .exec();
+
+      if (!session) {
+        throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+      }
+
+      return this.toSession(session);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async revoke(sessionId: SessionId, userId: UserId, reason?: string): Promise<Session> {
+    try {
+      const now = new Date();
+      const session = await SessionModel.findOneAndUpdate(
+        {
+          _id: toObjectId(sessionId),
+          userId: toObjectId(userId),
+          revokedAt: { $exists: false },
+        },
+        { $set: this.buildRevokeUpdate(reason, now) },
+        {
+          returnDocument: "after",
+          runValidators: true,
+        },
+      )
+        .lean<SessionDoc>()
+        .exec();
+
+      if (!session) {
+        throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+      }
+
+      return this.toSession(session);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async revokeSystem(
+    sessionId: SessionId,
+    reason?: string,
+    now = new Date(),
+  ): Promise<boolean> {
+    try {
+      const result = await SessionModel.updateOne(
+        {
+          _id: toObjectId(sessionId),
+          revokedAt: { $exists: false },
+        },
+        {
+          $set: this.buildRevokeUpdate(reason, now),
+        },
+      ).exec();
+
+      return result.modifiedCount > 0;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw mapDatabaseError(error);
+    }
+  }
+
+  async revokeAllForUser(
     userId: UserId,
     organizationId?: OrganizationId,
     reason?: string,
-  ): Promise<number> {
+  ): Promise<RevokedSessionsResult> {
     try {
-      const filter: QueryFilter<ISession> = {
+      const filter: QueryFilter<SessionDoc> = {
         userId: toObjectId(userId),
         revokedAt: { $exists: false },
       };
@@ -283,284 +415,132 @@ export class SessionService {
         filter.organizationId = toObjectId(organizationId);
       }
 
-      const result = await SessionModel.updateMany(filter, {
-        $set: this.buildRevokeUpdate(reason),
-      }).exec();
-
-      return result.modifiedCount;
+      return await this.revokeMatchingSessions(filter, reason);
     } catch (error) {
+      if (error instanceof AppError) throw error;
       throw mapDatabaseError(error);
     }
   }
 
-  async revokeAllExceptCurrent(
+  async revokeOthersForUser(
     sessionId: SessionId,
     userId: UserId,
     organizationId: OrganizationId,
     reason?: string,
-  ): Promise<number> {
+  ): Promise<RevokedSessionsResult> {
     try {
-      const result = await SessionModel.updateMany(
+      const now = new Date();
+      const currentSessionExists = await SessionModel.exists({
+        _id: toObjectId(sessionId),
+        userId: toObjectId(userId),
+        organizationId: toObjectId(organizationId),
+        revokedAt: { $exists: false },
+        expiresAt: { $gt: now },
+      }).exec();
+
+      if (!currentSessionExists) {
+        throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
+      }
+
+      return await this.revokeMatchingSessions(
         {
           userId: toObjectId(userId),
           organizationId: toObjectId(organizationId),
           _id: { $ne: toObjectId(sessionId) },
           revokedAt: { $exists: false },
         },
-        {
-          $set: this.buildRevokeUpdate(reason),
-        },
-      ).exec();
-
-      return result.modifiedCount;
+        reason,
+        now,
+      );
     } catch (error) {
+      if (error instanceof AppError) throw error;
       throw mapDatabaseError(error);
     }
   }
 
-  async rotateRefreshToken(refreshToken: RefreshToken): Promise<CreateSessionResult> {
-    const refreshTokenHash = this.hashRefreshToken(refreshToken);
-
-    let currentRefreshTokenRecord: MongoRefreshTokenRecord | null;
+  async revokeForOrganization(
+    organizationId: OrganizationId,
+    reason?: string,
+  ): Promise<RevokedSessionsResult> {
     try {
-      currentRefreshTokenRecord = await RefreshTokenModel.findOne({
-        tokenHash: refreshTokenHash,
-      })
-        .lean<MongoRefreshTokenRecord>()
-        .exec();
+      return await this.revokeMatchingSessions(
+        {
+          organizationId: toObjectId(organizationId),
+          revokedAt: { $exists: false },
+        },
+        reason,
+      );
     } catch (error) {
+      if (error instanceof AppError) throw error;
       throw mapDatabaseError(error);
     }
+  }
 
-    if (!currentRefreshTokenRecord) {
-      throw new AppError(ERROR_CODES.AUTH_INVALID_REFRESH_TOKEN);
-    }
-
-    const currentRefreshToken = this.toRefreshTokenRecord(currentRefreshTokenRecord);
-    const now = new Date();
-
-    if (currentRefreshToken.revokedAt || currentRefreshToken.expiresAt <= now) {
-      throw new AppError(ERROR_CODES.AUTH_INVALID_REFRESH_TOKEN);
-    }
-
-    const session = await this.findSessionById(currentRefreshToken.sessionId);
-
-    if (!session) {
-      throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
-    }
-
-    if (session.revokedAt) {
-      throw new AppError(ERROR_CODES.AUTH_SESSION_REVOKED);
-    }
-
-    if (session.expiresAt <= now) {
-      throw new AppError(ERROR_CODES.AUTH_SESSION_EXPIRED);
-    }
-
-    const consumedToken = await this.consumeRefreshTokenIfUnused(
-      currentRefreshToken.id,
-      now,
-    );
-
-    if (!consumedToken) {
-      throw new AppError(ERROR_CODES.AUTH_INVALID_REFRESH_TOKEN);
-    }
-
-    const { refreshToken: newRefreshToken, refreshTokenHash: newRefreshTokenHash } =
-      this.generateRefreshToken();
-
-    const refreshTokenExpiresAt = this.getRefreshTokenExpiry(session.expiresAt);
-
-    const { permissions, isOwner } = await this.getUserPermissions(
-      session.organizationId,
-      session.userId,
-    );
-
+  async deleteSystem(sessionId: SessionId): Promise<void> {
     try {
-      await RefreshTokenModel.create({
-        sessionId: toObjectId(session.id),
-        parentTokenId: toObjectId(consumedToken.id),
-        tokenFamilyId: consumedToken.tokenFamilyId,
-        tokenHash: newRefreshTokenHash,
-        expiresAt: refreshTokenExpiresAt,
-      });
+      await SessionModel.deleteOne({ _id: toObjectId(sessionId) }).exec();
     } catch (error) {
+      if (error instanceof AppError) throw error;
       throw mapDatabaseError(error);
     }
+  }
 
-    const accessToken = this.generateAccessToken({
-      sub: session.userId,
-      sid: session.id,
-      orgId: session.organizationId,
-      jti: randomUUID(),
-      type: "access",
-      permissions,
-      isOwner,
-    });
+  private async revokeMatchingSessions(
+    filter: QueryFilter<SessionDoc>,
+    reason?: string,
+    now = new Date(),
+  ): Promise<RevokedSessionsResult> {
+    const matchingSessions = await SessionModel.find(filter)
+      .select("_id")
+      .lean<SessionIdProjection[]>()
+      .exec();
+
+    if (matchingSessions.length === 0) {
+      return {
+        count: 0,
+        sessionIds: [],
+      };
+    }
+
+    const objectIds = matchingSessions.map(session => session._id);
+    const result = await SessionModel.updateMany(
+      {
+        _id: { $in: objectIds },
+        revokedAt: { $exists: false },
+      },
+      {
+        $set: this.buildRevokeUpdate(reason, now),
+      },
+    ).exec();
 
     return {
-      refreshToken: newRefreshToken,
-      accessToken,
+      count: result.modifiedCount,
+      sessionIds: objectIds.map(id => asSessionId(id.toString())),
     };
   }
 
-  async validateSession(sessionId: SessionId): Promise<boolean> {
-    const session = await this.findSessionById(sessionId);
-
-    if (!session) {
-      return false;
-    }
-
-    return !session.revokedAt && session.expiresAt > new Date();
-  }
-
-  private async findSessionById(sessionId: SessionId): Promise<Session | null> {
-    try {
-      const record = await SessionModel.findOne({ _id: toObjectId(sessionId) })
-        .lean<MongoSessionRecord>()
-        .exec();
-
-      return record ? this.toSessionType(record) : null;
-    } catch (error) {
-      throw mapDatabaseError(error);
-    }
-  }
-
-  private async consumeRefreshTokenIfUnused(
-    refreshTokenId: RefreshTokenId,
-    consumedAt: Date,
-  ): Promise<RefreshTokenRecord | null> {
-    try {
-      const record = await RefreshTokenModel.findOneAndUpdate(
-        {
-          _id: toObjectId(refreshTokenId),
-          usedAt: { $eq: null },
-          revokedAt: { $eq: null },
-          expiresAt: { $gt: consumedAt },
-        },
-        {
-          $set: { usedAt: consumedAt },
-        },
-        {
-          returnDocument: "after",
-          runValidators: true,
-        },
-      )
-        .lean<MongoRefreshTokenRecord>()
-        .exec();
-
-      return record ? this.toRefreshTokenRecord(record) : null;
-    } catch (error) {
-      throw mapDatabaseError(error);
-    }
-  }
-
-  private buildRevokeUpdate(reason?: string) {
+  private buildRevokeUpdate(reason?: string, revokedAt = new Date()) {
     return {
-      revokedAt: new Date(),
+      revokedAt,
       ...(reason !== undefined && { revokedReason: reason }),
     };
   }
 
-  private generateAccessToken(payload: AccessTokenPayload): string {
-    return jwt.sign(payload, config.auth.jwtPrivateKey, {
-      algorithm: "RS256",
-      expiresIn: config.auth.accessTokenExpiry,
-      keyid: config.auth.jwtKeyId,
-      issuer: config.auth.jwtIssuer,
-      audience: payload.orgId,
-    });
-  }
-
-  private verifyAccessToken(
-    accessToken: string,
-    organizationId: OrganizationId,
-  ): AccessTokenPayload {
-    try {
-      return jwt.verify(accessToken, config.auth.jwtPublicKey, {
-        algorithms: ["RS256"],
-        issuer: config.auth.jwtIssuer,
-        audience: organizationId,
-      }) as AccessTokenPayload;
-    } catch (error) {
-      if (error instanceof jwt.TokenExpiredError) {
-        throw new AppError(ERROR_CODES.AUTH_TOKEN_EXPIRED, {
-          cause: error,
-        });
-      }
-
-      throw new AppError(ERROR_CODES.AUTH_INVALID_TOKEN, {
-        cause: error,
-      });
-    }
-  }
-
-  private assertSession(session: Session | null): Session {
-    if (!session) {
-      throw new AppError(ERROR_CODES.AUTH_SESSION_NOT_FOUND);
-    }
-
-    return session;
-  }
-
-  private getRefreshTokenExpiry(sessionExpiresAt: Date): Date {
-    return new Date(
-      Math.min(
-        getExpiryTime(config.auth.refreshTokenExpiry).getTime(),
-        sessionExpiresAt.getTime(),
-      ),
-    );
-  }
-
-  private generateRefreshToken(): {
-    refreshToken: RefreshToken;
-    refreshTokenHash: RefreshTokenHash;
-  } {
-    const refreshToken = asRefreshToken(randomBytes(64).toString("base64url"));
-    const refreshTokenHash = this.hashRefreshToken(refreshToken);
-
-    return {
-      refreshToken,
-      refreshTokenHash,
-    };
-  }
-
-  private hashRefreshToken(refreshToken: RefreshToken): RefreshTokenHash {
-    return asRefreshTokenHash(createHash("sha256").update(refreshToken).digest("hex"));
-  }
-
-  private toSessionType(record: MongoSessionRecord): Session {
+  private toSession(record: SessionDoc): Session {
     return {
       id: asSessionId(record._id.toString()),
       userId: asUserId(record.userId.toString()),
+      memberId: asMemberId(record.memberId.toString()),
       organizationId: asOrganizationId(record.organizationId.toString()),
       device: record.device,
       lastUsedAt: record.lastUsedAt,
       expiresAt: record.expiresAt,
-      ...(record.revokedAt !== undefined && {
+      ...(record.revokedAt && {
         revokedAt: record.revokedAt,
       }),
-      ...(record.revokedReason !== undefined && {
+      ...(record.revokedReason && {
         revokedReason: record.revokedReason,
       }),
-      createdAt: record.createdAt,
-      updatedAt: record.updatedAt,
-    };
-  }
-
-  private toRefreshTokenRecord(record: MongoRefreshTokenRecord): RefreshTokenRecord {
-    return {
-      id: asRefreshTokenId(record._id.toString()),
-      sessionId: asSessionId(record.sessionId.toString()),
-      tokenHash: asRefreshTokenHash(record.tokenHash),
-      tokenFamilyId: asTokenFamilyId(record.tokenFamilyId),
-      ...(record.parentTokenId && {
-        parentTokenId: asRefreshTokenId(record.parentTokenId.toString()),
-      }),
-      ...(record.usedAt && { usedAt: record.usedAt }),
-      ...(record.revokedAt && { revokedAt: record.revokedAt }),
-      expiresAt: record.expiresAt,
-      reuseDetected: record.reuseDetected,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
     };

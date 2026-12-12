@@ -102,6 +102,7 @@ export type Device = {
 export type Session = {
   id: SessionId;
   userId: UserId;
+  memberId:MemberId;
   organizationId: OrganizationId;
   device: Device;
   lastUsedAt: Date;

@@ -38,7 +38,6 @@ const VerificationTokenSchema = new Schema<VerificationTokenDocument>(
     expiresAt: {
       type: Date,
       required: true,
-      index: true,
     },
 
     usedAt: {
@@ -55,6 +54,7 @@ VerificationTokenSchema.index({
   userId: 1,
   type: 1,
 });
+VerificationTokenSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 export const VerificationTokenModel = model<VerificationTokenDocument>(
   "VerificationToken",

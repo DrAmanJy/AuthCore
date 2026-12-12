@@ -17,6 +17,7 @@ import {
   type VerificationTokenId,
   type VerificationTokenType,
 } from "../../types/index.js";
+import { hashString } from "../../utils/hashString.js";
 import { getExpiryTime } from "../../utils/time.utils.js";
 import type { CreateRecoveryTokenData, RecoveryTokenResult } from "./auth.types.js";
 
@@ -48,75 +49,142 @@ export class RecoveryService {
     });
   }
 
-  async verifyEmail(token: string): Promise<VerificationToken> {
-    return this.verifyToken(token, "EMAIL_VERIFICATION");
+  async consumeEmailVerificationToken(token: string): Promise<VerificationToken> {
+    return this.consumeToken(token, "EMAIL_VERIFICATION");
   }
 
-  async verifyPasswordResetToken(token: string): Promise<VerificationToken> {
-    return this.verifyToken(token, "PASSWORD_RESET");
+  async consumePasswordResetToken(token: string): Promise<VerificationToken> {
+    return this.consumeToken(token, "PASSWORD_RESET");
   }
 
-  async markTokenAsUsed(tokenId: VerificationTokenId): Promise<void> {
+  async getTokenSubject(
+    token: string,
+    type: VerificationTokenType,
+  ): Promise<{ tokenId: VerificationTokenId; userId: UserId; expiresAt: Date }> {
+    const tokenHashes = this.getLookupTokenHashes(token);
+    const tokenHashFilter: string | { $in: string[] } = tokenHashes[1]
+      ? { $in: tokenHashes }
+      : tokenHashes[0];
+    const now = new Date();
+
+    let record: MongoVerificationToken | null;
     try {
-      const record = await VerificationTokenModel.findOneAndUpdate(
+      record = await VerificationTokenModel.findOne({ tokenHash: tokenHashFilter })
+        .lean<MongoVerificationToken>()
+        .exec();
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
+
+    if (record?.type !== type) {
+      throw new AppError(ERROR_CODES.AUTH_VERIFICATION_TOKEN_INVALID);
+    }
+
+    if (record.usedAt) {
+      throw new AppError(ERROR_CODES.AUTH_VERIFICATION_TOKEN_USED);
+    }
+
+    if (record.expiresAt <= now) {
+      throw new AppError(ERROR_CODES.AUTH_VERIFICATION_TOKEN_EXPIRED);
+    }
+
+    return {
+      tokenId: asVerificationTokenId(record._id.toString()),
+      userId: asUserId(record.userId.toString()),
+      expiresAt: record.expiresAt,
+    };
+  }
+
+  async revokeAllForUser(userId: UserId, type: VerificationTokenType): Promise<number> {
+    try {
+      const result = await VerificationTokenModel.updateMany(
         {
-          _id: toObjectId(tokenId),
+          userId: toObjectId(userId),
+          type,
           usedAt: { $exists: false },
         },
         {
           $set: { usedAt: new Date() },
         },
-        {
-          returnDocument: "after",
-          runValidators: true,
-        },
-      )
-        .lean<MongoVerificationToken>()
-        .exec();
+      ).exec();
 
-      if (!record) {
-        throw new AppError(ERROR_CODES.AUTH_VERIFICATION_TOKEN_NOT_FOUND);
-      }
+      return result.modifiedCount;
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw mapDatabaseError(error);
     }
   }
 
-  private async verifyToken(
+  async releaseConsumedToken(tokenId: VerificationTokenId): Promise<void> {
+    try {
+      await VerificationTokenModel.updateOne(
+        {
+          _id: toObjectId(tokenId),
+          expiresAt: { $gt: new Date() },
+        },
+        {
+          $unset: { usedAt: "" },
+        },
+      ).exec();
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
+  }
+
+  private async consumeToken(
     token: string,
     type: VerificationTokenType,
   ): Promise<VerificationToken> {
-    const tokenHash = this.hashToken(token);
+    const tokenHashes = this.getLookupTokenHashes(token);
+    const tokenHashFilter: string | { $in: string[] } = tokenHashes[1]
+      ? { $in: tokenHashes }
+      : tokenHashes[0];
+    const now = new Date();
 
     let record: MongoVerificationToken | null;
     try {
-      record = await VerificationTokenModel.findOne({ tokenHash })
+      record = await VerificationTokenModel.findOneAndUpdate(
+        {
+          tokenHash: tokenHashFilter,
+          type,
+          usedAt: { $exists: false },
+          expiresAt: { $gt: now },
+        },
+        {
+          $set: { usedAt: now },
+        },
+        {
+          returnDocument: "after",
+        },
+      )
         .lean<MongoVerificationToken>()
         .exec();
     } catch (error) {
       throw mapDatabaseError(error);
     }
 
-    if (!record) {
+    if (record) {
+      return this.toVerificationToken(record);
+    }
+
+    let existing: MongoVerificationToken | null;
+    try {
+      existing = await VerificationTokenModel.findOne({ tokenHash: tokenHashFilter })
+        .lean<MongoVerificationToken>()
+        .exec();
+    } catch (error) {
+      throw mapDatabaseError(error);
+    }
+
+    if (existing?.type !== type) {
       throw new AppError(ERROR_CODES.AUTH_VERIFICATION_TOKEN_INVALID);
     }
 
-    const verificationToken = this.toVerificationToken(record);
-
-    if (verificationToken.type !== type) {
-      throw new AppError(ERROR_CODES.AUTH_VERIFICATION_TOKEN_INVALID);
-    }
-
-    if (verificationToken.usedAt) {
+    if (existing.usedAt) {
       throw new AppError(ERROR_CODES.AUTH_VERIFICATION_TOKEN_USED);
     }
 
-    if (verificationToken.expiresAt <= new Date()) {
-      throw new AppError(ERROR_CODES.AUTH_VERIFICATION_TOKEN_EXPIRED);
-    }
-
-    return verificationToken;
+    throw new AppError(ERROR_CODES.AUTH_VERIFICATION_TOKEN_EXPIRED);
   }
 
   private async createToken(data: CreateRecoveryTokenData): Promise<RecoveryTokenResult> {
@@ -124,6 +192,8 @@ export class RecoveryService {
     const tokenHash = this.hashToken(token);
 
     try {
+      await this.revokeAllForUser(data.userId, data.type);
+
       await VerificationTokenModel.create({
         userId: toObjectId(data.userId),
         type: data.type,
@@ -131,6 +201,7 @@ export class RecoveryService {
         expiresAt: data.expiresAt,
       });
     } catch (error) {
+      if (error instanceof AppError) throw error;
       throw mapDatabaseError(error);
     }
 
@@ -145,7 +216,14 @@ export class RecoveryService {
   }
 
   private hashToken(token: string) {
-    return asVerificationTokenHash(createHash("sha256").update(token).digest("hex"));
+    return asVerificationTokenHash(hashString(token));
+  }
+
+  private getLookupTokenHashes(token: string): [string] | [string, string] {
+    const hmacHash = this.hashToken(token);
+    const legacySha256Hash = createHash("sha256").update(token).digest("hex");
+
+    return hmacHash === legacySha256Hash ? [hmacHash] : [hmacHash, legacySha256Hash];
   }
 
   private toVerificationToken(record: MongoVerificationToken): VerificationToken {

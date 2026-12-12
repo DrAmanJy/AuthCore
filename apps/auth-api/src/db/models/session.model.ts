@@ -1,28 +1,7 @@
+import type { HydratedDocument, InferSchemaType, Require_id } from "mongoose";
 import { model, Schema, Types } from "mongoose";
 
-interface IDevice {
-  name: string;
-  userAgent: string;
-  ip: string;
-}
-
-export interface ISession {
-  userId: Types.ObjectId;
-  organizationId: Types.ObjectId;
-
-  device: IDevice;
-
-  lastUsedAt: Date;
-  expiresAt: Date;
-
-  revokedAt?: Date;
-  revokedReason?: string;
-
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-const DeviceSchema = new Schema<IDevice>(
+const DeviceSchema = new Schema(
   {
     name: {
       type: String,
@@ -53,11 +32,16 @@ const DeviceSchema = new Schema<IDevice>(
   },
 );
 
-export const SessionSchema = new Schema<ISession>(
+export const SessionSchema = new Schema(
   {
     userId: {
       type: Types.ObjectId,
       ref: "User",
+      required: true,
+    },
+    memberId: {
+      type: Types.ObjectId,
+      ref: "Member",
       required: true,
     },
 
@@ -91,7 +75,7 @@ export const SessionSchema = new Schema<ISession>(
     revokedReason: {
       type: String,
       trim: true,
-      minlength: 10,
+      minlength: 1,
       maxlength: 100,
       default: undefined,
     },
@@ -103,14 +87,42 @@ export const SessionSchema = new Schema<ISession>(
   },
 );
 
-SessionSchema.index({
-  userId: 1,
-  organizationId: 1,
-  revokedAt: 1,
-});
+SessionSchema.index(
+  {
+    userId: 1,
+    organizationId: 1,
+    expiresAt: 1,
+    _id: 1,
+  },
+  {
+    partialFilterExpression: { revokedAt: { $exists: false } },
+  },
+);
 
+SessionSchema.index(
+  {
+    userId: 1,
+    expiresAt: 1,
+    _id: 1,
+  },
+  {
+    partialFilterExpression: { revokedAt: { $exists: false } },
+  },
+);
+
+SessionSchema.index(
+  {
+    organizationId: 1,
+  },
+  {
+    partialFilterExpression: { revokedAt: { $exists: false } },
+  },
+);
+
+export type SessionDoc = Require_id<InferSchemaType<typeof SessionSchema>>;
+export type SessionDocument = HydratedDocument<SessionDoc>;
 SessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
-export const SessionModel = model<ISession>("Session", SessionSchema);
+export const SessionModel = model("Session", SessionSchema);
 
 export default SessionModel;

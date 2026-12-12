@@ -5,7 +5,11 @@ export { paginationQuerySchema, type PaginationQuery } from "./common/schemas/pa
 export { idSchema } from "./common/schemas/id.schema.js";
 
 // Auth - Schemas
-export { passwordSchema, tokenSchema } from "./auth/schemas/auth.schema.js";
+export {
+  passwordSchema,
+  tokenSchema,
+  accessTokenClaimsSchema,
+} from "./auth/schemas/auth.schema.js";
 
 export { registerSchema } from "./auth/schemas/register.schema.js";
 
@@ -22,6 +26,7 @@ export { resetPasswordSchema } from "./auth/schemas/reset-password.schema.js";
 
 // Auth - Types
 export type {
+  AccessTokenClaims,
   Register,
   Login,
   VerifyEmail,

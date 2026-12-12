@@ -65,6 +65,12 @@ authRouter.post(
 authRouter.get("/sessions", validateAccessToken, authController.getSessions);
 
 authRouter.delete(
+  "/sessions/others",
+  validateAccessToken,
+  authController.revokeOtherSessions,
+);
+
+authRouter.delete(
   "/sessions/:sessionId",
   validateAccessToken,
   authController.revokeSession,

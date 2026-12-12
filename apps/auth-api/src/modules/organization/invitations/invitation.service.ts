@@ -197,13 +197,13 @@ export class InvitationService {
       }
 
       targetUser = await this.userService.getById(params.targetUserId);
-      this.userService.validateAccountStatus(targetUser);
+      this.userService.assertAccountIsActive(targetUser);
 
       targetEmail = this.normalizeEmail(targetUser.email);
     } else {
       if (!targetEmail) throw new AppError(ERROR_CODES.VALIDATION_FAILED);
       targetUser = await this.userService.getByEmail(targetEmail);
-      this.userService.validateAccountStatus(targetUser);
+      this.userService.assertAccountIsActive(targetUser);
     }
 
     const role = await this.roleService.get({
